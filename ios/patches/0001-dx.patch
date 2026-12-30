@@ -1,0 +1,261 @@
+diff --git a/Makefile b/Makefile
+index d50fe9c..b2e04cd 100644
+--- a/Makefile
++++ b/Makefile
+@@ -149,10 +149,10 @@ METHOD_PACKAGE = \
+ 		IPA_SUFFIX=".ipa"; \
+ 	fi; \
+ 	if [ '$(SLIMMED_ONLY)' = '0' ]; then \
+-		zip --symlinks -r $(OUTPUTDIR)/org.angelauramc.amethyst-$(VERSION)-$(PLATFORM_NAME)$$IPA_SUFFIX Payload; \
++		zip --symlinks -r $(OUTPUTDIR)/com.dxlauncher.ios-$(VERSION)-$(PLATFORM_NAME)$$IPA_SUFFIX Payload; \
+ 	fi; \
+ 	if [ '$(SLIMMED)' = '1' ] || [ '$(SLIMMED_ONLY)' = '1' ]; then \
+-		zip --symlinks -r $(OUTPUTDIR)/org.angelauramc.amethyst.slimmed-$(VERSION)-$(PLATFORM_NAME)$$IPA_SUFFIX Payload --exclude='Payload/AngelAuraAmethyst.app/java_runtimes/*'; \
++		zip --symlinks -r $(OUTPUTDIR)/com.dxlauncher.ios.slimmed-$(VERSION)-$(PLATFORM_NAME)$$IPA_SUFFIX Payload --exclude='Payload/AngelAuraAmethyst.app/java_runtimes/*'; \
+ 	fi
+ 
+ # Function to download and unpack Java runtimes.
+@@ -401,7 +401,7 @@ deploy:
+ package: payload
+ 	echo '[Amethyst v$(VERSION)] package - start'
+ 	if [ '$(TEAMID)' != '-1' ] && [ '$(SIGNING_TEAMID)' != '-1' ] && [ -f '$(PROVISIONING)' ] && [ '$(DETECTPLAT)' = 'Darwin' ]; then \
+-		printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n	<key>application-identifier</key>\n	<string>$(TEAMID).org.angelauramc.amethyst</string>\n	<key>com.apple.developer.team-identifier</key>\n	<string>$(TEAMID)</string>\n	<key>get-task-allow</key>\n	<true/>\n	<key>keychain-access-groups</key>\n	<array>\n	<string>$(TEAMID).*</string>\n	<string>com.apple.token</string>\n	</array>\n</dict>\n</plist>' > entitlements.codesign.xml; \
++		printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n	<key>application-identifier</key>\n	<string>$(TEAMID).com.dxlauncher.ios</string>\n	<key>com.apple.developer.team-identifier</key>\n	<string>$(TEAMID)</string>\n	<key>get-task-allow</key>\n	<true/>\n	<key>keychain-access-groups</key>\n	<array>\n	<string>$(TEAMID).*</string>\n	<string>com.apple.token</string>\n	</array>\n</dict>\n</plist>' > entitlements.codesign.xml; \
+ 		$(MAKE) codesign; \
+ 		rm -rf entitlements.codesign.xml; \
+ 	else \
+diff --git a/Natives/Info.plist b/Natives/Info.plist
+index abd83a5..1f4027d 100644
+--- a/Natives/Info.plist
++++ b/Natives/Info.plist
+@@ -9,7 +9,7 @@
+ 	<key>CFBundleDevelopmentRegion</key>
+ 	<string>en</string>
+ 	<key>CFBundleDisplayName</key>
+-	<string>Amethyst</string>
++	<string>DX Launcher</string>
+ 	<key>CFBundleExecutable</key>
+ 	<string>AngelAuraAmethyst</string>
+ 	<key>CFBundleIcons</key>
+@@ -74,7 +74,7 @@
+ 		</dict>
+ 	</dict>
+ 	<key>CFBundleIdentifier</key>
+-	<string>org.angelauramc.amethyst</string>
++	<string>com.dxlauncher.ios</string>
+ 	<key>CFBundleInfoDictionaryVersion</key>
+ 	<string>6.0</string>
+ 	<key>CFBundleName</key>
+@@ -89,7 +89,7 @@
+ 	<array>
+ 		<dict>
+ 			<key>CFBundleURLName</key>
+-			<string>org.angelauramc.amethyst.urlscheme</string>
++			<string>com.dxlauncher.ios.urlscheme</string>
+ 			<key>CFBundleURLSchemes</key>
+ 			<array>
+ 				<string>amethyst</string>
+diff --git a/Natives/JavaLauncher.m b/Natives/JavaLauncher.m
+index abc38cb..59054c6 100644
+--- a/Natives/JavaLauncher.m
++++ b/Natives/JavaLauncher.m
+@@ -99,6 +99,29 @@ void init_loadCustomJvmFlags(int* argc, const char** argv) {
+     }
+ }
+ 
++// DX: файл настроек для Java-агента dx_optimizer; nil, если агент выключен или его нет.
++static NSString *dx_prepareAgent(NSDictionary *version, NSString *gameDir, NSString *renderer) {
++    NSString *jar = [NSString stringWithFormat:@"%@/dx/dx_optimizer.jar", NSBundle.mainBundle.bundlePath];
++    if (!getPrefBool(@"general.dx_optimizer") || ![fm fileExistsAtPath:jar]) return nil;
++    NSString *dxDir = [gameDir stringByAppendingPathComponent:@"dx"];
++    if (![fm createDirectoryAtPath:dxDir withIntermediateDirectories:YES attributes:nil error:nil]) return nil;
++
++    // Игра добавляет библиотеки в classpath уже после старта агента, поэтому список передаётся сразу.
++    NSMutableArray<NSString *> *classpath = [NSMutableArray new];
++    for (NSDictionary *library in version[@"libraries"]) {
++        NSString *path = library[@"downloads"][@"artifact"][@"path"];
++        if (![library[@"skip"] boolValue] && [path isKindOfClass:NSString.class]) {
++            [classpath addObject:[NSString stringWithFormat:@"%s/libraries/%@", getenv("GAME_DIR"), path]];
++        }
++    }
++    NSString *props = [NSString stringWithFormat:
++        @"patches=lazy_dfu\nbenchmark=true\noutputDir=%@\nprofile=IOS\nrenderer=%@\nmainClass=%@\nclasspath=%@\n",
++        dxDir, renderer, version[@"mainClass"], [classpath componentsJoinedByString:@":"]];
++    NSString *propsPath = [dxDir stringByAppendingPathComponent:@"optimizer.properties"];
++    if (![props writeToFile:propsPath atomically:YES encoding:NSUTF8StringEncoding error:nil]) return nil;
++    return [NSString stringWithFormat:@"-javaagent:%@=%@", jar, propsPath];
++}
++
+ int launchJVM(NSString *username, id launchTarget, int width, int height, int minVersion) {
+     NSLog(@"[JavaLauncher] Beginning JVM launch");
+ 
+@@ -209,7 +232,13 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+ 
+     int allocmem;
+     if (getPrefBool(@"java.auto_ram")) {
+-        CGFloat autoRatio = getEntitlementValue(@"com.apple.private.memorystatus") ? 0.4 : 0.25;
++        CGFloat autoRatio = 0.25;
++        if (getEntitlementValue(@"com.apple.private.memorystatus")) {
++            autoRatio = 0.4;
++        } else if (getEntitlementValue(@"com.apple.developer.kernel.increased-memory-limit")) {
++            // DX: с увеличенным лимитом iPhone 15 Pro Max (8 ГБ) получает около 2.8 ГБ под Java.
++            autoRatio = 0.35;
++        }
+         allocmem = roundf((NSProcessInfo.processInfo.physicalMemory >> 20) * autoRatio);
+     } else {
+         allocmem = getPrefInt(@"java.allocated_memory");
+@@ -264,6 +293,14 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+         margv[++margc] = [NSString stringWithFormat:@"-javaagent:%@/arc_dns_injector.jar=23.95.137.176", librariesPath].UTF8String;
+     }
+ 
++    if (!launchJar) {
++        NSString *dxAgent = dx_prepareAgent(launchTarget, gameDir, @(getenv("RENDERER")));
++        if (dxAgent) {
++            margv[++margc] = dxAgent.UTF8String;
++        }
++        NSLog(@"[DX] Optimizer agent: %@", dxAgent ? @"on" : @"off");
++    }
++
+     // Workaround random stack guard allocation crashes
+     margv[++margc] = "-XX:+UnlockExperimentalVMOptions";
+     margv[++margc] = "-XX:+DisablePrimordialThreadGuardPages";
+diff --git a/Natives/LauncherNewsViewController.m b/Natives/LauncherNewsViewController.m
+index cc6ed27..619f109 100644
+--- a/Natives/LauncherNewsViewController.m
++++ b/Natives/LauncherNewsViewController.m
+@@ -28,7 +28,7 @@ UIEdgeInsets insets;
+     CGSize size = CGSizeMake(self.view.frame.size.width, self.view.frame.size.height);
+     insets = UIApplication.sharedApplication.windows.firstObject.safeAreaInsets;
+     
+-    NSURLRequest *request = [NSURLRequest requestWithURL:[NSURL URLWithString:@"https://wiki.angelauramc.dev/patchnotes/changelogs/IOS.html"]];
++    NSURL *dxDir = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"dx" isDirectory:YES];
+ 
+     WKWebViewConfiguration *webConfig = [[WKWebViewConfiguration alloc] init];
+     webView = [[WKWebView alloc] initWithFrame:self.view.frame configuration:webConfig];
+@@ -42,7 +42,7 @@ UIEdgeInsets insets;
+     WKUserScript *nozoom = [[WKUserScript alloc] initWithSource:javascript injectionTime:WKUserScriptInjectionTimeAtDocumentEnd forMainFrameOnly:YES];
+     [webView.configuration.userContentController addUserScript:nozoom];
+     [webView.scrollView setShowsHorizontalScrollIndicator:NO];
+-    [webView loadRequest:request];
++    [webView loadFileURL:[dxDir URLByAppendingPathComponent:@"welcome.html"] allowingReadAccessToURL:dxDir];
+     [self.view addSubview:webView];
+ 
+     if(!isJailbroken && getPrefBool(@"warnings.limited_ram_warn") && (roundf(NSProcessInfo.processInfo.physicalMemory / 0x1000000) < 3900)) {
+diff --git a/Natives/LauncherPreferencesViewController.m b/Natives/LauncherPreferencesViewController.m
+index d7f764a..ca6ab22 100644
+--- a/Natives/LauncherPreferencesViewController.m
++++ b/Natives/LauncherPreferencesViewController.m
+@@ -62,6 +62,12 @@
+               @"type": self.typeSwitch,
+               @"enableCondition": whenNotInGame
+             },
++            @{@"key": @"dx_optimizer",
++              @"hasDetail": @YES,
++              @"icon": @"bolt",
++              @"type": self.typeSwitch,
++              @"enableCondition": whenNotInGame
++            },
+             @{@"key": @"cosmetica",
+               @"hasDetail": @YES,
+               @"icon": @"eyeglasses",
+@@ -431,7 +437,7 @@
+ 
+ - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+     if (section == 0) { // Add to general section
+-        return [NSString stringWithFormat:@"Angel Aura Amethyst %@-%s (%s/%s)\n%@ on %@ (%s)\nPID: %d",
++        return [NSString stringWithFormat:@"DX Launcher iOS %@-%s, based on Angel Aura Amethyst (%s/%s)\n%@ on %@ (%s)\nPID: %d",
+             NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"],
+             CONFIG_TYPE, CONFIG_BRANCH, CONFIG_COMMIT,
+             UIDevice.currentDevice.completeOSVersion, [HostManager GetModelName], getenv("AME_DETECTEDINST"), getpid()];
+diff --git a/Natives/PLPreferences.m b/Natives/PLPreferences.m
+index 872a280..9b41761 100644
+--- a/Natives/PLPreferences.m
++++ b/Natives/PLPreferences.m
+@@ -14,7 +14,8 @@
+     NSMutableDictionary<NSString *, NSMutableDictionary *> *defaults = @{
+         @"general": @{
+             @"check_sha": @YES,
+-            @"cosmetica": @YES,
++            @"cosmetica": @NO,
++            @"dx_optimizer": @YES,
+             @"debug_logging": @(!CONFIG_RELEASE),
+         }.mutableCopy,
+         @"video": @{ // Video & Audio
+@@ -56,7 +57,8 @@
+                 }.mutableCopy,
+                 @"8": @"internal",
+                 @"17": @"internal",
+-                @"21": @"internal"
++                @"21": @"internal",
++                @"25": @"internal"
+             }.mutableCopy,
+             @"java_args": @"",
+             @"env_variables": @"",
+diff --git a/Natives/resources/en.lproj/Localizable.strings b/Natives/resources/en.lproj/Localizable.strings
+index 9541a1f..94ba051 100644
+--- a/Natives/resources/en.lproj/Localizable.strings
++++ b/Natives/resources/en.lproj/Localizable.strings
+@@ -149,6 +149,8 @@
+ 
+ "preference.title.check_sha" = "Check files after downloading";
+ "preference.detail.check_sha" = "This option forces launcher to check the file hash if it's available. Prevents broken downloads.";
++"preference.title.dx_optimizer" = "DX Optimizer";
++"preference.detail.dx_optimizer" = "Speeds up loading of Minecraft 1.14-1.20.4 and records FPS to the dx folder of the game directory. Game files are not changed.";
+ "preference.title.cosmetica" = "Cosmetica Capes";
+ "preference.detail.cosmetica" = "Enable capes from Cosmetica (previously Arc). For more information please visit https://cosmetica.cc. Requires OptiFine";
+ "preference.title.debug_logging" = "Debug logging";
+diff --git a/Natives/resources/ru.lproj/Localizable.strings b/Natives/resources/ru.lproj/Localizable.strings
+index 3934e87..e1ab362 100644
+--- a/Natives/resources/ru.lproj/Localizable.strings
++++ b/Natives/resources/ru.lproj/Localizable.strings
+@@ -133,6 +133,8 @@
+ 
+ "preference.title.check_sha" = "Проверка файлов после загрузки";
+ "preference.detail.check_sha" = "Заставить лаунчер по возможности проверять хэш файла при его загрузке. Предотвращает повреждение скачанных файлов.";
++"preference.title.dx_optimizer" = "DX Optimizer";
++"preference.detail.dx_optimizer" = "Ускоряет загрузку Minecraft 1.14–1.20.4 и записывает FPS в папку dx сборки. Файлы игры не меняются.";
+ "preference.title.cosmetica" = "Плащи Cosmetica";
+ "preference.detail.cosmetica" = "Плащи Cosmetica (ранее Arc). Да получения дополнительной информации посетите https://cosmetica.cc. Требуется Optifine.";
+ "preference.title.debug_logging" = "Отладочные записи";
+diff --git a/entitlements.codesign.xml b/entitlements.codesign.xml
+index f05f57f..bde7467 100644
+--- a/entitlements.codesign.xml
++++ b/entitlements.codesign.xml
+@@ -3,7 +3,7 @@
+ <plist version="1.0">
+ <dict>
+ 	<key>application-identifier</key>
+-	<string>95J8WZ4TN8.org.angelauramc.amethyst</string>
++	<string>95J8WZ4TN8.com.dxlauncher.ios</string>
+ 	<key>com.apple.developer.team-identifier</key>
+ 	<string>95J8WZ4TN8</string>
+ 	<key>get-task-allow</key>
+diff --git a/entitlements.sideload.xml b/entitlements.sideload.xml
+index e63bd6d..6f1b4a8 100644
+--- a/entitlements.sideload.xml
++++ b/entitlements.sideload.xml
+@@ -2,9 +2,9 @@
+ <plist version="1.0">
+ <dict>
+ 	<key>application-identifier</key>
+-	<string>org.angelauramc.amethyst</string>
++	<string>com.dxlauncher.ios</string>
+ <key>com.apple.private.security.container-required</key>
+-	<string>org.angelauramc.amethyst</string>
++	<string>com.dxlauncher.ios</string>
+     <key>get-task-allow</key>
+     <true/>
+ 
+diff --git a/entitlements.trollstore.xml b/entitlements.trollstore.xml
+index 733e0d0..bcfa729 100644
+--- a/entitlements.trollstore.xml
++++ b/entitlements.trollstore.xml
+@@ -2,7 +2,7 @@
+ <plist version="1.0">
+ <dict>
+     <key>application-identifier</key>
+-    <string>org.angelauramc.amethyst</string>
++    <string>com.dxlauncher.ios</string>
+     <key>get-task-allow</key>
+     <true/>
+ 

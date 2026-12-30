@@ -1,0 +1,51 @@
+plugins {
+    id 'java'
+    id("com.gradleup.shadow") version "9.2.2"
+}
+
+group = 'com.dxlauncher'
+version = '2.1'
+
+dependencies {
+    implementation 'org.ow2.asm:asm:9.11'
+    implementation 'org.ow2.asm:asm-tree:9.11'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.ow2.asm:asm-util:9.11'
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_1_8
+    targetCompatibility = JavaVersion.VERSION_1_8
+}
+
+// Агент работает и в Java 8 (Minecraft до 1.16.5), поэтому собираем строго под API Java 8.
+tasks.withType(JavaCompile).configureEach {
+    options.release = 8
+    options.encoding = 'UTF-8'
+}
+
+shadowJar {
+    archiveFileName = 'dx_optimizer.jar'
+    relocate 'org.objectweb.asm', 'com.dxlauncher.optimizer.shaded.asm'
+    manifest {
+        attributes(
+                "Premain-Class": "com.dxlauncher.optimizer.DxAgent",
+                "Can-Redefine-Classes": "false",
+                "Can-Retransform-Classes": "false"
+        )
+    }
+}
+
+jar {
+    enabled = false
+}
+
+assemble.dependsOn shadowJar
+
+test {
+    dependsOn shadowJar
+    systemProperty "dx.agentJar", shadowJar.archiveFile.get().asFile.absolutePath
+    // Тесты на настоящих jar Minecraft качают файлы с серверов Mojang: DX_NETWORK_TESTS=1
+    environment "DX_NETWORK_TESTS", System.getenv("DX_NETWORK_TESTS") ?: "0"
+    testLogging { events "passed", "skipped", "failed"; showStandardStreams = true; exceptionFormat = "full" }
+}

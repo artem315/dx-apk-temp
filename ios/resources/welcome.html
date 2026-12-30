@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DX Launcher</title>
+<style>
+:root { color-scheme: light dark; --fg:#1c1726; --muted:#5f5870; --card:#f1edf9; --accent:#7a3fd6; }
+@media (prefers-color-scheme: dark) { :root { --fg:#f2eefb; --muted:#aca3c2; --card:#211a30; --accent:#b58cff; } }
+* { box-sizing: border-box; }
+body { margin:0; padding:76px 20px 32px; font:16px/1.5 -apple-system, sans-serif; color:var(--fg); background:transparent; }
+main { max-width:640px; margin:0 auto; }
+h1 { font-size:26px; line-height:1.2; margin:0 0 4px; }
+h2 { font-size:18px; margin:28px 0 8px; }
+p { margin:0 0 10px; }
+.sub, small { color:var(--muted); }
+ol, ul { margin:0; padding-left:22px; }
+li { margin-bottom:8px; }
+.card { background:var(--card); border-radius:14px; padding:14px 16px 6px 36px; }
+b { color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+<h1>DX Launcher для iPhone</h1>
+<p class="sub">Minecraft: Java Edition на iPhone 15 Pro Max и других iPhone с iOS 14 и новее.</p>
+
+<h2>Первый запуск</h2>
+<ol class="card">
+<li>Откройте <b>меню слева</b> и войдите в аккаунт Microsoft.</li>
+<li>В <b>Профилях</b> выберите версию Minecraft. Там же ставятся Fabric, Forge и модпаки.</li>
+<li>Нажмите <b>Играть</b>. Лаунчер скачает игру и попросит включить JIT.</li>
+<li>Для JIT нужен <b>StikDebug</b>. На iOS 26 лаунчер сам передаёт ему нужный скрипт. JIT включается при каждом запуске лаунчера.</li>
+</ol>
+
+<h2>Рендереры</h2>
+<ul>
+<li><b>Авто</b> подходит большинству версий.</li>
+<li><b>GL4ES</b> — для версий до 1.16.5.</li>
+<li><b>MobileGlues</b> — попробуйте его, если новая версия или Sodium не запускаются на «Авто».</li>
+</ul>
+
+<h2>Если игра закрывается</h2>
+<ul>
+<li>Отключите в настройках автоматическую память и поставьте 2048 МБ.</li>
+<li>Уменьшите разрешение до 75%: так меньше нагрев.</li>
+<li>Пункт «Отправить журнал» в меню отдаёт latestlog последнего запуска.</li>
+</ul>
+
+<h2>Ограничения</h2>
+<p>Minecraft 26.3 и новее пока не запускается: игре нужен SDL, а в iOS-сборке его нет. Моды с библиотеками только для ПК или Android на iPhone не работают.</p>
+
+<p><small>Основано на Angel Aura Amethyst (GPLv3). DX Launcher не связан с Mojang и Microsoft.</small></p>
+</main>
+</body>
+</html>

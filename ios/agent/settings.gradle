@@ -1,0 +1,6 @@
+// Сборка только dx_optimizer, без Android SDK.
+pluginManagement { repositories { gradlePluginPortal() } }
+dependencyResolutionManagement { repositories { mavenCentral() } }
+rootProject.name = 'dx-ios-agent'
+include ':dx_optimizer'
+project(':dx_optimizer').projectDir = new File(settingsDir, '../../dx_optimizer')
