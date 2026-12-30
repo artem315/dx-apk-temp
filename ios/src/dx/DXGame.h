@@ -1,0 +1,66 @@
+// DX Launcher: сборки, версии, загрузчики модов и параметры запуска.
+#import <Foundation/Foundation.h>
+
+extern NSString *const DXInstancesChanged;
+
+@interface DXInstance : NSObject
+@property(nonatomic, readonly) NSString *name;
++ (NSArray<DXInstance *> *)all;
++ (DXInstance *)selected;
++ (DXInstance *)named:(NSString *)name;
++ (NSString *)freeName:(NSString *)base;
++ (DXInstance *)create:(NSString *)name version:(NSString *)versionId icon:(NSString *)loader;
+- (void)select;
+- (void)save;
+- (BOOL)renameTo:(NSString *)name;
+- (void)removeWithFiles:(BOOL)files;
+
+- (id)value:(NSString *)key;                      // поле профиля лаунчера
+- (void)setValue:(id)value key:(NSString *)key;   // nil удаляет поле
+- (id)dx:(NSString *)key;                         // поле DX
+- (void)setDx:(id)value key:(NSString *)key;
+
+@property(nonatomic) NSString *versionId;
+@property(nonatomic, readonly) NSString *mcVersion, *loader, *releaseTime;
+@property(nonatomic, readonly) int javaVersion;
+@property(nonatomic, readonly) BOOL installed;
+@property(nonatomic, readonly) NSString *gameDir, *dxDir, *modsDir;
+@property(nonatomic) BOOL shared;
+@property(nonatomic, readonly) NSString *profile;         // SAFE, BALANCED, EXTREME
+@property(nonatomic, readonly) NSArray<NSString *> *patches;
+@property(nonatomic, readonly) NSString *renderer;        // с учётом настроек лаунчера
+@property(nonatomic, readonly) NSString *userArgs;
+@property(nonatomic, readonly) int xmx, xms;
+- (NSString *)clientJar;
+@end
+
+int DXTotalMemory(void);
+int DXAvailableMemory(void);
+int DXMaxSafeMemory(void);
+int DXRecommendedMemory(BOOL modded);
+
+NSArray<NSString *> *DXProfilePatches(NSString *profile);
+NSArray<NSString *> *DXJvmFlags(NSString *profile, int java, NSString *userArgs);
+NSString *DXRendererName(NSString *key);
+
+NSComparisonResult DXCompareVersions(NSString *a, NSString *b);
+BOOL DXVersionUnsupported(NSString *mc);    // версии на SDL, которых движок iOS не запускает
+NSString *DXResolveVersion(NSString *versionId);
+NSArray<NSDictionary *> *DXRemoteVersions(void);
+NSString *DXVersionJsonPath(NSString *versionId);
+
+// Загрузчики. Вызывать из фонового потока.
+NSArray<NSString *> *DXLoaderVersions(NSString *loader, NSString *mc, NSError **error);
+NSString *DXInstallMetaLoader(NSString *loader, NSString *mc, NSString *version, NSError **error); // Fabric, Quilt: id версии
+NSString *DXInstallerUrl(NSString *loader, NSString *mc, NSString *version);
+NSString *DXExpectedVersionId(NSString *loader, NSString *mc, NSString *version);
+NSString *DXDownloadInstaller(NSString *loader, NSString *mc, NSString *version, NSError **error);
+
+// Запуск: вызывается из JavaLauncher.m.
+void DXLaunchClick(void);
+int DXLaunchXmx(int fallback);
+int DXLaunchXms(int xmx);
+NSString *DXLaunchUserArgs(void);
+NSString *DXLaunchAgent(NSDictionary *version, NSString *gameDir, NSString *renderer);
+void DXLaunchFlags(NSDictionary *version, NSString *gameDir, NSString *renderer, NSString *javaHome, int xmx, int *argc, const char **argv);
+void DXLaunchOptions(NSString *gameDir);

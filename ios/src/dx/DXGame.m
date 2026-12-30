@@ -1,0 +1,586 @@
+#include <os/proc.h>
+#include <sys/sysctl.h>
+
+#import "../LauncherPreferences.h"
+#import "../LauncherNavigationController.h"
+#import "../PLProfiles.h"
+#import "../utils.h"
+#import "DXKit.h"
+#import "DXNet.h"
+#import "DXGame.h"
+
+NSString *const DXInstancesChanged = @"DXInstancesChanged";
+#define fm NSFileManager.defaultManager
+
+#pragma mark - Версии
+
+NSComparisonResult DXCompareVersions(NSString *a, NSString *b) {
+    NSCharacterSet *sep = [NSCharacterSet characterSetWithCharactersInString:@".-+_"];
+    NSArray<NSString *> *x = [a componentsSeparatedByCharactersInSet:sep], *y = [b componentsSeparatedByCharactersInSet:sep];
+    for (NSUInteger i = 0; i < MAX(x.count, y.count); i++) {
+        NSString *p = i < x.count ? x[i] : nil, *q = i < y.count ? y[i] : nil;
+        BOOL pn = p.length && [p rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location == NSNotFound;
+        BOOL qn = q.length && [q rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location == NSNotFound;
+        if (!p) return qn ? (q.integerValue ? NSOrderedAscending : NSOrderedSame) : NSOrderedDescending; // 1.0 > 1.0-beta
+        if (!q) return pn ? (p.integerValue ? NSOrderedDescending : NSOrderedSame) : NSOrderedAscending;
+        if (pn && qn) {
+            if (p.longLongValue != q.longLongValue) return p.longLongValue < q.longLongValue ? NSOrderedAscending : NSOrderedDescending;
+        } else if (pn != qn) {
+            return pn ? NSOrderedDescending : NSOrderedAscending;
+        } else {
+            NSComparisonResult r = [p caseInsensitiveCompare:q];
+            if (r != NSOrderedSame) return r;
+        }
+    }
+    return NSOrderedSame;
+}
+
+BOOL DXVersionUnsupported(NSString *mc) {
+    NSArray<NSString *> *p = [mc componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@".-"]];
+    if (p.count < 2) return NO;
+    int major = p[0].intValue, minor = p[1].intValue;
+    return major > 26 ? major < 100 : major == 26 && minor >= 3;
+}
+
+NSString *DXResolveVersion(NSString *versionId) {
+    NSString *kind = [versionId isEqualToString:@"latest-release"] ? @"release" : [versionId isEqualToString:@"latest-snapshot"] ? @"snapshot" : nil;
+    if (!kind) return versionId;
+    return DXStr(getPrefObject(@"internal.latest_version"), kind) ?: versionId;
+}
+
+NSArray<NSDictionary *> *DXRemoteVersions(void) {
+    NSMutableArray *list = [NSMutableArray new];
+    for (NSDictionary *v in remoteVersionList.copy) if (DXStr(v, @"url")) [list addObject:v];
+    return list;
+}
+
+NSString *DXVersionJsonPath(NSString *versionId) {
+    return [NSString stringWithFormat:@"%1$s/versions/%2$@/%2$@.json", getenv("GAME_DIR"), versionId];
+}
+
+// JSON версии с кешем: главный экран читает его при каждой перерисовке.
+static NSDictionary *DXVersionJson(NSString *versionId) {
+    if (!versionId.length) return nil;
+    static NSCache *cache;
+    if (!cache) cache = [NSCache new];
+    NSString *path = DXVersionJsonPath(versionId);
+    NSDate *date = [[fm attributesOfItemAtPath:path error:nil] fileModificationDate];
+    if (!date) return nil;
+    NSString *key = [NSString stringWithFormat:@"%@|%f", path, date.timeIntervalSince1970];
+    NSDictionary *info = [cache objectForKey:key];
+    if (!info) {
+        id json = DXReadJSON(path);
+        info = [json isKindOfClass:NSDictionary.class] ? json : @{};
+        [cache setObject:info forKey:key];
+    }
+    return info;
+}
+
+NSString *DXRendererName(NSString *key) {
+    if ([key isEqualToString:@"auto"]) return localize(@"preference.title.renderer.debug.auto", nil);
+    if ([key isEqualToString:@ RENDERER_NAME_GL4ES]) return @"GL4ES";
+    if ([key isEqualToString:@ RENDERER_NAME_MTL_ANGLE]) return @"ANGLE (Metal)";
+    if ([key isEqualToString:@ RENDERER_NAME_MOBILEGLUES]) return @"MobileGlues";
+    if ([key isEqualToString:@ RENDERER_NAME_VK_ZINK]) return @"Zink (MoltenVK)";
+    return key;
+}
+
+#pragma mark - Память и профили
+
+int DXTotalMemory(void) { return (int)(NSProcessInfo.processInfo.physicalMemory >> 20); }
+int DXAvailableMemory(void) { return (int)(os_proc_available_memory() >> 20); }
+
+int DXMaxSafeMemory(void) {
+    // Без увеличенного лимита iOS закрывает приложение примерно на половине памяти устройства.
+    BOOL big = getEntitlementValue(@"com.apple.developer.kernel.increased-memory-limit") || getEntitlementValue(@"com.apple.private.memorystatus");
+    return MAX(512, (int)(DXTotalMemory() * (big ? 0.55 : 0.35)) / 64 * 64);
+}
+
+int DXRecommendedMemory(BOOL modded) {
+    int total = DXTotalMemory();
+    int rec = total < 3072 ? 1024 : total < 4096 ? 1280 : total < 6144 ? 1792 : total < 9216 ? 2304 : total < 12288 ? 3072 : 4096;
+    if (modded) rec += 512;
+    return MIN(rec, DXMaxSafeMemory());
+}
+
+NSArray<NSString *> *DXProfilePatches(NSString *profile) {
+    return [profile isEqualToString:@"SAFE"] ? @[@"lazy_dfu", @"narrator_off"] : @[@"lazy_dfu", @"narrator_off", @"shader_fix"];
+}
+
+NSArray<NSString *> *DXJvmFlags(NSString *profile, int java, NSString *userArgs) {
+    if ([profile isEqualToString:@"SAFE"]) return @[];
+    BOOL extreme = [profile isEqualToString:@"EXTREME"];
+    int cores = (int)NSProcessInfo.processInfo.processorCount;
+    int gc = MIN(cores, 4);
+    NSMutableArray *flags = [NSMutableArray new];
+    BOOL ownGc = [userArgs rangeOfString:@"-XX:\\+Use\\w+GC\\b" options:NSRegularExpressionSearch].location != NSNotFound;
+    // G1 на Java 8 для iOS не проверен, поэтому там он включается только в EXTREME.
+    if (!ownGc && (java > 8 || extreme)) {
+        [flags addObjectsFromArray:@[@"-XX:+UseG1GC", @"-XX:+UnlockExperimentalVMOptions"]];
+        [flags addObjectsFromArray:extreme
+            ? @[@"-XX:MaxGCPauseMillis=30", @"-XX:G1NewSizePercent=30", @"-XX:G1MaxNewSizePercent=40", @"-XX:G1HeapRegionSize=8M",
+                @"-XX:G1ReservePercent=20", @"-XX:G1MixedGCCountTarget=4", @"-XX:InitiatingHeapOccupancyPercent=15",
+                @"-XX:SurvivorRatio=32", @"-XX:MaxTenuringThreshold=1"]
+            : @[@"-XX:MaxGCPauseMillis=50", @"-XX:G1NewSizePercent=20", @"-XX:G1ReservePercent=20"]];
+        [flags addObject:[NSString stringWithFormat:@"-XX:ParallelGCThreads=%d", gc]];
+        [flags addObject:[NSString stringWithFormat:@"-XX:ConcGCThreads=%d", MAX(1, (gc + 2) / 4)]];
+    }
+    [flags addObject:@"-XX:+PerfDisableSharedMem"];
+    [flags addObject:[NSString stringWithFormat:@"-Dmax.bg.threads=%d", MAX(2, cores / 2)]];
+    if (extreme) [flags addObject:@"-Dorg.lwjgl.util.NoChecks=true"];
+    return flags;
+}
+
+#pragma mark - Сборка
+
+@interface DXInstance ()
+@property(nonatomic) NSString *name;
+@end
+
+@implementation DXInstance
+
++ (instancetype)wrap:(NSString *)name {
+    DXInstance *i = [DXInstance new];
+    i.name = name;
+    return i;
+}
+
++ (NSArray<DXInstance *> *)all {
+    NSDictionary *profiles = PLProfiles.current.profiles;
+    NSArray *names = [profiles.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+        long long x = DXNum(DXObj(profiles[a], @"dx"), @"created"), y = DXNum(DXObj(profiles[b], @"dx"), @"created");
+        return x != y ? (x > y ? NSOrderedAscending : NSOrderedDescending) : [a localizedStandardCompare:b];
+    }];
+    NSMutableArray *list = [NSMutableArray new];
+    for (NSString *n in names) [list addObject:[self wrap:n]];
+    return list;
+}
+
++ (DXInstance *)selected { return [self named:PLProfiles.current.selectedProfileName] ?: self.all.firstObject; }
+
++ (DXInstance *)named:(NSString *)name {
+    return name && PLProfiles.current.profiles[name] ? [self wrap:name] : nil;
+}
+
++ (NSString *)freeName:(NSString *)base {
+    base = [base stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!base.length) base = @"Minecraft";
+    NSString *name = base;
+    for (int i = 2; PLProfiles.current.profiles[name]; i++) name = [NSString stringWithFormat:@"%@ (%d)", base, i];
+    return name;
+}
+
++ (NSString *)freeDir:(NSString *)name {
+    NSMutableString *slug = [NSMutableString new];
+    NSString *latin = [name stringByApplyingTransform:@"Any-Latin; Latin-ASCII; Lower" reverse:NO] ?: name;
+    for (NSUInteger i = 0; i < latin.length && slug.length < 40; i++) {
+        unichar c = [latin characterAtIndex:i];
+        BOOL ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_';
+        if (ok) [slug appendFormat:@"%C", c];
+        else if (slug.length && ![slug hasSuffix:@"-"]) [slug appendString:@"-"];
+    }
+    while ([slug hasPrefix:@"."]) [slug deleteCharactersInRange:NSMakeRange(0, 1)];
+    if (!slug.length) [slug appendString:@"instance"];
+    NSString *dir = [@"./custom_gamedir/" stringByAppendingString:slug];
+    for (int i = 2; [fm fileExistsAtPath:[self absolute:dir]]; i++) dir = [NSString stringWithFormat:@"./custom_gamedir/%@-%d", slug, i];
+    return dir;
+}
+
++ (NSString *)absolute:(NSString *)dir {
+    return [NSString stringWithFormat:@"%s/instances/%@/%@", getenv("AME_HOME"), getPrefObject(@"general.game_directory"), dir].stringByStandardizingPath;
+}
+
++ (DXInstance *)create:(NSString *)name version:(NSString *)versionId icon:(NSString *)loader {
+    name = [self freeName:name];
+    NSString *dir = [self freeDir:name];
+    [fm createDirectoryAtPath:[self absolute:dir] withIntermediateDirectories:YES attributes:nil error:nil];
+    NSMutableDictionary *p = [NSMutableDictionary dictionaryWithDictionary:@{
+        @"name": name, @"lastVersionId": versionId ?: @"", @"gameDir": dir,
+        @"dx": @{@"created": @((long long)(NSDate.date.timeIntervalSince1970 * 1000)), @"dir": dir}.mutableCopy
+    }];
+    PLProfiles.current.profiles[name] = (id)p;
+    DXInstance *i = [self wrap:name];
+    [i select];
+    return i;
+}
+
+- (NSMutableDictionary *)raw { return (id)PLProfiles.current.profiles[self.name]; }
+
+- (void)select {
+    PLProfiles.current.selectedProfileName = self.name;
+    [NSNotificationCenter.defaultCenter postNotificationName:DXInstancesChanged object:nil];
+}
+
+- (void)save { [PLProfiles.current save]; }
+
+- (BOOL)renameTo:(NSString *)name {
+    if ([name isEqualToString:self.name]) return YES;
+    if (!name.length || PLProfiles.current.profiles[name]) return NO;
+    BOOL selected = [PLProfiles.current.selectedProfileName isEqualToString:self.name];
+    NSMutableDictionary *p = self.raw;
+    p[@"name"] = name;
+    PLProfiles.current.profiles[name] = (id)p;
+    [PLProfiles.current.profiles removeObjectForKey:self.name];
+    self.name = name;
+    if (selected) [self select];
+    else [self save];
+    return YES;
+}
+
+- (void)removeWithFiles:(BOOL)files {
+    NSString *dir = self.gameDir, *own = [DXInstance absolute:@"custom_gamedir"];
+    BOOL safe = files && !self.shared && [dir hasPrefix:[own stringByAppendingString:@"/"]];
+    [PLProfiles.current.profiles removeObjectForKey:self.name];
+    for (DXInstance *other in DXInstance.all) if ([other.gameDir isEqualToString:dir]) safe = NO;
+    if (safe) [fm removeItemAtPath:dir error:nil];
+    PLProfiles.current.selectedProfileName = DXInstance.all.firstObject.name ?: @"";
+    [NSNotificationCenter.defaultCenter postNotificationName:DXInstancesChanged object:nil];
+}
+
+- (id)value:(NSString *)key { return self.raw[key]; }
+
+- (void)setValue:(id)value key:(NSString *)key {
+    if (value) self.raw[key] = value;
+    else [self.raw removeObjectForKey:key];
+    [self save];
+}
+
+- (id)dx:(NSString *)key { return DXObj(self.raw, @"dx")[key]; }
+
+- (void)setDx:(id)value key:(NSString *)key {
+    NSMutableDictionary *d = [DXObj(self.raw, @"dx") mutableCopy] ?: [NSMutableDictionary new];
+    if (value) d[key] = value;
+    else [d removeObjectForKey:key];
+    self.raw[@"dx"] = d;
+    [self save];
+}
+
+- (NSString *)versionId { return DXResolveVersion(DXStr(self.raw, @"lastVersionId") ?: @""); }
+- (void)setVersionId:(NSString *)versionId {
+    [self setValue:versionId key:@"lastVersionId"];
+    [NSNotificationCenter.defaultCenter postNotificationName:DXInstancesChanged object:nil];
+}
+
+- (NSString *)mcVersion {
+    NSString *parent = DXStr(DXVersionJson(self.versionId), @"inheritsFrom");
+    return parent ?: DXStr(DXObj(self.raw, @"dx"), @"mc") ?: self.versionId;
+}
+
+- (NSString *)loader {
+    NSString *text = [NSString stringWithFormat:@"%@ %@", self.versionId, DXStr(DXVersionJson(self.versionId), @"mainClass") ?: @""].lowercaseString;
+    for (NSString *l in @[@"neoforge", @"quilt", @"fabric", @"forge"]) if ([text containsString:l]) return l;
+    if ([text containsString:@"modlauncher"] || [text containsString:@"bootstraplauncher"]) return @"forge";
+    return nil;
+}
+
+- (NSString *)releaseTime {
+    NSString *mc = self.mcVersion;
+    NSString *t = DXStr(DXVersionJson(mc), @"releaseTime");
+    if (t) return t;
+    for (NSDictionary *v in remoteVersionList.copy) if ([DXStr(v, @"id") isEqualToString:mc]) return DXStr(v, @"releaseTime") ?: @"";
+    return @"";
+}
+
+- (int)javaVersion {
+    int j = (int)DXNum(DXObj(DXVersionJson(self.versionId), @"javaVersion"), @"majorVersion")
+        ?: (int)DXNum(DXObj(DXVersionJson(self.mcVersion), @"javaVersion"), @"majorVersion");
+    if (j) return j;
+    // Версия ещё не скачана: дата выхода первой версии на новой Java.
+    NSString *t = self.releaseTime;
+    if (!t.length) return 8;
+    if ([t compare:@"2025-12-15"] != NSOrderedAscending) return 25;
+    if ([t compare:@"2024-04-03"] != NSOrderedAscending) return 21;
+    if ([t compare:@"2021-11-16"] != NSOrderedAscending) return 17;
+    return [t compare:@"2021-05-12"] != NSOrderedAscending ? 16 : 8;
+}
+
+- (NSString *)clientJar {
+    for (NSString *v in @[self.versionId, self.mcVersion]) {
+        NSString *path = [[DXVersionJsonPath(v) stringByDeletingPathExtension] stringByAppendingString:@".jar"];
+        if ([[fm attributesOfItemAtPath:path error:nil] fileSize] > 0) return path;
+    }
+    return nil;
+}
+
+- (BOOL)installed { return self.clientJar != nil; }
+- (NSString *)gameDir { return [DXInstance absolute:DXStr(self.raw, @"gameDir") ?: @"."]; }
+- (NSString *)dxDir { return [self.gameDir stringByAppendingPathComponent:@"dx"]; }
+- (NSString *)modsDir { return [self.gameDir stringByAppendingPathComponent:@"mods"]; }
+
+- (BOOL)shared {
+    NSString *dir = DXStr(self.raw, @"gameDir");
+    return !dir.length || [dir isEqualToString:@"."];
+}
+- (void)setShared:(BOOL)shared {
+    if (shared == self.shared) return;
+    NSString *own = DXStr(DXObj(self.raw, @"dx"), @"dir") ?: [DXInstance freeDir:self.name];
+    if (!shared) {
+        [fm createDirectoryAtPath:[DXInstance absolute:own] withIntermediateDirectories:YES attributes:nil error:nil];
+        [self setDx:own key:@"dir"];
+    } else if (![self dx:@"dir"]) {
+        [self setDx:DXStr(self.raw, @"gameDir") key:@"dir"];
+    }
+    [self setValue:shared ? @"." : own key:@"gameDir"];
+}
+
+- (NSString *)profile {
+    NSString *p = DXStr(DXObj(self.raw, @"dx"), @"profile");
+    return [@[@"SAFE", @"BALANCED", @"EXTREME"] containsObject:p ?: @""] ? p : @"BALANCED";
+}
+
+- (NSArray<NSString *> *)patches {
+    NSMutableArray *list = DXProfilePatches(self.profile).mutableCopy;
+    [list removeObjectsInArray:DXArr(DXObj(self.raw, @"dx"), @"disabledPatches") ?: @[]];
+    return list;
+}
+
+- (NSString *)renderer {
+    NSString *r = DXStr(self.raw, @"renderer");
+    return r.length ? r : getPrefObject(@"video.renderer");
+}
+
+- (NSString *)userArgs {
+    NSString *own = DXStr(self.raw, @"javaArgs") ?: @"", *global = getPrefObject(@"java.java_args") ?: @"";
+    if (!own.length) return global;
+    switch ([[self dx:@"argsMode"] intValue]) {
+        case 1: return [NSString stringWithFormat:@"%@ %@", global, own];
+        case 2: return [NSString stringWithFormat:@"%@ %@", own, global];
+        default: return own;
+    }
+}
+
+- (int)xmx {
+    int own = [[self dx:@"ramMb"] intValue];
+    return own > 0 ? MAX(512, MIN(own, DXMaxSafeMemory())) : DXRecommendedMemory(self.loader != nil);
+}
+
+- (int)xms {
+    int own = [[self dx:@"xmsMb"] intValue];     // 0: небольшая начальная куча, -1: равна -Xmx
+    return own < 0 ? self.xmx : own > 0 ? MIN(own, self.xmx) : 128;
+}
+
+@end
+
+#pragma mark - Загрузчики модов
+
+static NSString *DXEncode(NSString *s) {
+    return [s stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet];
+}
+
+static NSArray<NSString *> *DXMaven(NSString *url, NSError **error) {
+    NSData *data = DXFetch(url, nil, nil, error);
+    if (!data) return nil;
+    NSString *xml = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+    NSMutableArray *out = [NSMutableArray new];
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"<version>([^<]+)</version>" options:0 error:nil];
+    for (NSTextCheckingResult *m in [re matchesInString:xml options:0 range:NSMakeRange(0, xml.length)]) {
+        [out addObject:[xml substringWithRange:[m rangeAtIndex:1]]];
+    }
+    return out;
+}
+
+static NSString *DXMeta(NSString *loader) {
+    return [loader isEqualToString:@"quilt"] ? @"https://meta.quiltmc.org/v3/" : @"https://meta.fabricmc.net/v2/";
+}
+
+NSArray<NSString *> *DXLoaderVersions(NSString *loader, NSString *mc, NSError **error) {
+    NSMutableArray<NSString *> *out = [NSMutableArray new];
+    NSComparator newest = ^NSComparisonResult(NSString *a, NSString *b) { return DXCompareVersions(b, a); };
+    if ([loader isEqualToString:@"fabric"] || [loader isEqualToString:@"quilt"]) {
+        id list = DXFetchJSON([NSString stringWithFormat:@"%@versions/loader/%@", DXMeta(loader), DXEncode(mc)], nil, error);
+        if (![list isKindOfClass:NSArray.class]) return nil;
+        NSMutableArray *unstable = [NSMutableArray new];
+        for (id e in list) {
+            NSDictionary *l = DXObj(e, @"loader");
+            NSString *v = DXStr(l, @"version");
+            if (!v) continue;
+            BOOL stable = l[@"stable"] ? DXNum(l, @"stable") != 0 : ![v containsString:@"-"];
+            [(stable ? out : unstable) addObject:v];
+        }
+        [out addObjectsFromArray:unstable];
+        return out;
+    }
+    if ([loader isEqualToString:@"forge"]) {
+        NSDictionary *promos = DXObj(DXFetchJSON(@"https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json", nil, nil), @"promos");
+        for (NSString *kind in @[@"recommended", @"latest"]) {
+            NSString *v = DXStr(promos, [NSString stringWithFormat:@"%@-%@", mc, kind]);
+            if (v && ![out containsObject:v]) [out addObject:v];
+        }
+        NSArray *all = DXMaven(@"https://maven.minecraftforge.net/net/minecraftforge/forge/maven-metadata.xml", error);
+        if (!all) return out.count ? out : nil;
+        NSString *prefix = [mc stringByAppendingString:@"-"];
+        NSMutableArray *rest = [NSMutableArray new];
+        for (NSString *v in all) if ([v hasPrefix:prefix]) [rest addObject:[v substringFromIndex:prefix.length]];
+        // Старые версии записаны как 1.7.10-10.13.4.1614-1.7.10, а в promotions без хвоста: оставляем полное имя.
+        for (NSUInteger i = 0; i < out.count; i++) {
+            if ([rest containsObject:out[i]]) continue;
+            for (NSString *v in rest) if ([v hasPrefix:[out[i] stringByAppendingString:@"-"]]) { out[i] = v; break; }
+        }
+        for (NSString *v in [rest sortedArrayUsingComparator:newest]) if (![out containsObject:v]) [out addObject:v];
+        return out;
+    }
+    // NeoForge
+    NSArray<NSString *> *p = [mc componentsSeparatedByString:@"."];
+    NSString *prefix = p.count < 2 ? nil : [p[0] isEqualToString:@"1"]
+        ? [NSString stringWithFormat:@"%@.%@.", p[1], p.count > 2 ? p[2] : @"0"]
+        : [[mc componentsSeparatedByString:@"-"].firstObject stringByAppendingString:@"."];
+    NSArray *all = DXMaven(@"https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml", error);
+    if (!all) return nil;
+    for (NSString *v in all) if (prefix && [v hasPrefix:prefix]) [out addObject:v];
+    if ([mc isEqualToString:@"1.20.1"]) {
+        for (NSString *v in DXMaven(@"https://maven.neoforged.net/releases/net/neoforged/forge/maven-metadata.xml", nil)) {
+            if ([v hasPrefix:@"1.20.1-"]) [out addObject:v];
+        }
+    }
+    [out sortUsingComparator:newest];
+    return out;
+}
+
+NSString *DXInstallMetaLoader(NSString *loader, NSString *mc, NSString *version, NSError **error) {
+    NSString *url = [NSString stringWithFormat:@"%@versions/loader/%@/%@/profile/json", DXMeta(loader), DXEncode(mc), DXEncode(version)];
+    id json = DXFetchJSON(url, nil, error);
+    NSString *vid = DXStr(json, @"id");
+    if (!vid.length || [vid containsString:@"/"] || ![DXStr(json, @"inheritsFrom") isEqualToString:mc]) {
+        if (error && !*error) *error = DXError(DXS(@"dx_err_version_broken"));
+        return nil;
+    }
+    if (!DXWriteJSON(json, DXVersionJsonPath(vid))) {
+        if (error) *error = DXError(DXS(@"dx_err_storage"));
+        return nil;
+    }
+    return vid;
+}
+
+NSString *DXInstallerUrl(NSString *loader, NSString *mc, NSString *version) {
+    if ([loader isEqualToString:@"forge"]) {
+        NSString *full = [NSString stringWithFormat:@"%@-%@", mc, version];
+        return [NSString stringWithFormat:@"https://maven.minecraftforge.net/net/minecraftforge/forge/%1$@/forge-%1$@-installer.jar", full];
+    }
+    if ([version hasPrefix:@"1.20.1-"]) {
+        return [NSString stringWithFormat:@"https://maven.neoforged.net/releases/net/neoforged/forge/%1$@/forge-%1$@-installer.jar", version];
+    }
+    return [NSString stringWithFormat:@"https://maven.neoforged.net/releases/net/neoforged/neoforge/%1$@/neoforge-%1$@-installer.jar", version];
+}
+
+NSString *DXExpectedVersionId(NSString *loader, NSString *mc, NSString *version) {
+    if ([loader isEqualToString:@"forge"]) return [NSString stringWithFormat:@"%@-forge-%@", mc, version];
+    if ([version hasPrefix:@"1.20.1-"]) return [NSString stringWithFormat:@"1.20.1-forge-%@", [version substringFromIndex:7]];
+    return [@"neoforge-" stringByAppendingString:version];
+}
+
+NSString *DXDownloadInstaller(NSString *loader, NSString *mc, NSString *version, NSError **error) {
+    NSString *url = DXInstallerUrl(loader, mc, version);
+    NSData *sha = DXFetch([url stringByAppendingString:@".sha1"], nil, nil, nil);
+    NSString *hash = sha ? [[[NSString alloc] initWithData:sha encoding:NSUTF8StringEncoding] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : nil;
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:url.lastPathComponent];
+    if (hash.length != 40) {
+        hash = nil;
+        [fm removeItemAtPath:path error:nil];
+    }
+    return DXDownload(url, path, @"sha1", hash, 0, nil, nil, error) ? path : nil;
+}
+
+#pragma mark - Запуск
+
+static NSTimeInterval gClick;
+void DXLaunchClick(void) { gClick = NSProcessInfo.processInfo.systemUptime; }
+
+static BOOL DXPerf(void) { return getPrefBool(@"general.dx_perf"); }
+
+int DXLaunchXmx(int fallback) {
+    DXInstance *i = DXInstance.selected;
+    return DXPerf() && i ? i.xmx : fallback;
+}
+
+int DXLaunchXms(int xmx) {
+    DXInstance *i = DXInstance.selected;
+    return DXPerf() && i ? MIN(i.xms, xmx) : 128;
+}
+
+NSString *DXLaunchUserArgs(void) { return DXInstance.selected.userArgs ?: getPrefObject(@"java.java_args"); }
+
+static BOOL DXAgentOn(DXInstance *i) {
+    return getPrefBool(@"general.dx_optimizer") && ![[i dx:@"optimizerOff"] boolValue];
+}
+
+NSString *DXLaunchAgent(NSDictionary *version, NSString *gameDir, NSString *renderer) {
+    DXInstance *i = DXInstance.selected;
+    NSString *jar = [NSString stringWithFormat:@"%@/dx/dx_optimizer.jar", NSBundle.mainBundle.bundlePath];
+    if (!DXAgentOn(i) || ![fm fileExistsAtPath:jar]) return nil;
+    NSString *dxDir = [gameDir stringByAppendingPathComponent:@"dx"];
+    if (![fm createDirectoryAtPath:dxDir withIntermediateDirectories:YES attributes:nil error:nil]) return nil;
+
+    // Игра добавляет библиотеки в classpath уже после старта агента, поэтому список передаётся сразу.
+    NSMutableArray<NSString *> *classpath = [NSMutableArray new];
+    for (NSDictionary *library in version[@"libraries"]) {
+        NSString *path = DXStr(DXObj(DXObj(library, @"downloads"), @"artifact"), @"path");
+        if (![library[@"skip"] boolValue] && path) {
+            [classpath addObject:[NSString stringWithFormat:@"%s/libraries/%@", getenv("GAME_DIR"), path]];
+        }
+    }
+    NSString *props = [NSString stringWithFormat:
+        @"patches=%@\nbenchmark=%@\noutputDir=%@\nprofile=%@\nrenderer=%@\nmainClass=%@\nclasspath=%@\n",
+        [i.patches componentsJoinedByString:@","], [[i dx:@"benchmarkOff"] boolValue] ? @"false" : @"true",
+        dxDir, i.profile, renderer, version[@"mainClass"], [classpath componentsJoinedByString:@":"]];
+    NSString *propsPath = [dxDir stringByAppendingPathComponent:@"optimizer.properties"];
+    if (![props writeToFile:propsPath atomically:YES encoding:NSUTF8StringEncoding error:nil]) return nil;
+    return [NSString stringWithFormat:@"-javaagent:%@=%@", jar, propsPath];
+}
+
+static NSString *DXReleaseVersion(NSString *javaHome) {
+    NSString *text = [NSString stringWithContentsOfFile:[javaHome stringByAppendingPathComponent:@"release"] encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    NSRange r = [text rangeOfString:@"JAVA_VERSION=\"[^\"]+" options:NSRegularExpressionSearch];
+    return r.location == NSNotFound ? @"" : [text substringWithRange:NSMakeRange(r.location + 14, r.length - 14)];
+}
+
+void DXLaunchFlags(NSDictionary *version, NSString *gameDir, NSString *renderer, NSString *javaHome, int xmx, int *argc, const char **argv) {
+    DXInstance *i = DXInstance.selected;
+    NSString *full = DXReleaseVersion(javaHome);
+    int java = [full hasPrefix:@"1."] ? 8 : full.intValue;
+    NSArray *flags = DXPerf() ? DXJvmFlags(i.profile, java, i.userArgs) : @[];
+    for (NSString *f in flags) {
+        if (*argc > 900) break;
+        argv[++*argc] = strdup(f.UTF8String);
+        NSLog(@"[DX] JVM flag: %@", f);
+    }
+
+    // Список модов в журнале: по нему видно, что изменилось между запусками.
+    NSArray *mods = [[fm contentsOfDirectoryAtPath:[gameDir stringByAppendingPathComponent:@"mods"] error:nil]
+        filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF ENDSWITH[c] '.jar'"]];
+    if (mods.count) {
+        NSLog(@"[DX] Mods folder: %lu jar\n  %@", (unsigned long)mods.count,
+            [[mods sortedArrayUsingSelector:@selector(localizedStandardCompare:)] componentsJoinedByString:@"\n  "]);
+    }
+
+    BOOL agent = DXAgentOn(i);
+    NSString *file = [gameDir stringByAppendingPathComponent:@"dx/last_launch.json"];
+    NSDictionary *old = DXReadJSON(file);
+    NSMutableDictionary *o = [NSMutableDictionary dictionaryWithDictionary:@{
+        @"time": @((long long)(NSDate.date.timeIntervalSince1970 * 1000)), @"version": version[@"id"] ?: @"",
+        @"profile": i.profile ?: @"", @"renderer": renderer ?: @"", @"java": @(java), @"runtime": full,
+        @"xmxMb": @(xmx), @"xmsMb": @(DXLaunchXms(xmx)), @"optimizer": @(agent), @"dxOptimizer": @(DXPerf()),
+        @"patches": agent ? i.patches : @[], @"jvmFlags": flags
+    }];
+    if (gClick > 0) o[@"clickToJvmMs"] = @((long long)((NSProcessInfo.processInfo.systemUptime - gClick) * 1000));
+    gClick = 0;
+    NSString *jar = i.clientJar;
+    if (jar) {
+        NSString *hash = DXHashFile(jar, @"sha256");
+        o[@"clientJar"] = jar.lastPathComponent;
+        o[@"clientJarSha256"] = hash;
+        NSString *before = DXStr(old, @"clientJarSha256");
+        if (before.length && [DXStr(old, @"clientJar") isEqualToString:jar.lastPathComponent]) o[@"clientJarUnchanged"] = @([before isEqualToString:hash]);
+    }
+    DXWriteJSON(o, file);
+}
+
+void DXLaunchOptions(NSString *gameDir) {
+    int fps = [[DXInstance.selected dx:@"maxFps"] intValue];
+    if (fps <= 0 || !DXPerf()) return;
+    NSString *path = [gameDir stringByAppendingPathComponent:@"options.txt"];
+    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    NSMutableArray *lines = [[text componentsSeparatedByString:@"\n"] mutableCopy];
+    [lines filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSString *l, NSDictionary *b) { return l.length && ![l hasPrefix:@"maxFps:"]; }]];
+    [lines addObject:[NSString stringWithFormat:@"maxFps:%d", MAX(10, MIN(260, fps))]];
+    [[lines componentsJoinedByString:@"\n"] writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
