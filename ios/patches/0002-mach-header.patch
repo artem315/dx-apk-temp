@@ -1,0 +1,36 @@
+diff --git a/Natives/JavaLauncher.m b/Natives/JavaLauncher.m
+index 2c96cd8..09e6973 100644
+--- a/Natives/JavaLauncher.m
++++ b/Natives/JavaLauncher.m
+@@ -2,6 +2,7 @@
+ #include <dlfcn.h>
+ #include <errno.h>
+ #include <libgen.h>
++#include <mach/mach.h>
+ #include <spawn.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+diff --git a/Natives/dyld_bypass_validation.m b/Natives/dyld_bypass_validation.m
+index a670a4b..886438a 100644
+--- a/Natives/dyld_bypass_validation.m
++++ b/Natives/dyld_bypass_validation.m
+@@ -13,6 +13,7 @@
+ #include <mach-o/dyld_images.h>
+ #include <sys/syscall.h>
+ #include <libkern/OSCacheControl.h>
++#include <mach/mach.h>
+ 
+ #include "utils.h"
+ 
+diff --git a/Natives/main_hook.m b/Natives/main_hook.m
+index 7039e76..40491ba 100644
+--- a/Natives/main_hook.m
++++ b/Natives/main_hook.m
+@@ -7,6 +7,7 @@
+ 
+ #include <dlfcn.h>
+ #include <libgen.h>
++#include <mach/mach.h>
+ #include <pthread.h>
+ #include "external/fishhook/fishhook.h"
+ 

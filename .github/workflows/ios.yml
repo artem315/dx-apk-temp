@@ -35,7 +35,7 @@ jobs:
         run: JAVA_HOME=$JAVA_HOME_17_ARM64 ./gradlew -p ios/agent :dx_optimizer:test :dx_optimizer:shadowJar
 
       - name: Сборка .ipa
-        run: ios/build.sh ipa > build.log 2>&1 || { tail -150 build.log; exit 1; }
+        run: ios/build.sh ipa > build.log 2>&1 || { tail -60 build.log; echo '--- ошибки'; grep -nE 'error:|\*\*\*|No such file|not found|curl:' build.log | head -60; exit 1; }
 
       - name: Проверка .ipa
         run: |

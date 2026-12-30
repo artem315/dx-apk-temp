@@ -49,7 +49,8 @@ prepare() {
 
 ipa() {
     prepare
-    (cd "$SRC" && gmake package PLATFORM=2 RUNNER=0 BOOTJDK="${BOOTJDK:-$JAVA_HOME/bin}")
+    # -k: при ошибке собрать всё остальное, чтобы в журнале были сразу все ошибки.
+    (cd "$SRC" && MAKEFLAGS=-k gmake package PLATFORM=2 RUNNER=0 BOOTJDK="${BOOTJDK:-$JAVA_HOME/bin}")
     mkdir -p "$IOS/build/out"
     cp "$SRC/artifacts/com.dxlauncher.ios-1.0-ios.ipa" "$IOS/build/out/DX-Launcher-iOS-$VERSION.ipa"
     ls -la "$IOS/build/out"
