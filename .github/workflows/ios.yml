@@ -7,7 +7,7 @@ on:
       runner:
         description: Машина macOS (другая, если очередь долгая)
         type: choice
-        options: [macos-15, macos-26, macos-14]
+        options: [macos-15, macos-26, macos-14, macos-15-intel, macos-26-intel]
         default: macos-15
 
 permissions:
@@ -32,7 +32,7 @@ jobs:
           xcodebuild -version && cmake --version && gmake --version | head -1
 
       - name: DX Optimizer и его тесты
-        run: JAVA_HOME=$JAVA_HOME_17_ARM64 ./gradlew -p ios/agent :dx_optimizer:test :dx_optimizer:shadowJar
+        run: JAVA_HOME=${JAVA_HOME_17_ARM64:-$JAVA_HOME_17_X64} ./gradlew -p ios/agent :dx_optimizer:test :dx_optimizer:shadowJar
 
       - name: Сборка .ipa
         run: ios/build.sh ipa > build.log 2>&1 || { tail -60 build.log; echo '--- ошибки'; grep -nE 'error:|\*\*\*|No such file|not found|curl:' build.log | head -60; exit 1; }
@@ -60,6 +60,7 @@ jobs:
             --title "DX Launcher iOS (тест)" --notes "Без подписи, для установки через SideStore или AltStore. Исходники: ios/ в этом репозитории и AngelAuraMC/Amethyst-iOS (GPLv3)."
 
       - name: Запуск в симуляторе iPhone 15 Pro Max
+        if: runner.arch == 'ARM64'   # приложение только под arm64
         timeout-minutes: 15
         run: |
           ios/build.sh simulator > sim.log 2>&1 || { tail -60 sim.log; exit 1; }
