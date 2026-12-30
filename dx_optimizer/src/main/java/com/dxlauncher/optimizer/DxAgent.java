@@ -2,6 +2,9 @@ package com.dxlauncher.optimizer;
 
 import com.dxlauncher.optimizer.bench.BenchRecorder;
 import com.dxlauncher.optimizer.patch.FrameHookPatch;
+import com.dxlauncher.optimizer.patch.MinecraftVulkanPatch;
+import com.dxlauncher.optimizer.patch.VulkanDiagPatch;
+import com.dxlauncher.optimizer.patch.VulkanModSwapchainPatch;
 import com.dxlauncher.optimizer.patch.LazyDfuPatch;
 import com.dxlauncher.optimizer.patch.NarratorPatch;
 import com.dxlauncher.optimizer.patch.Patch;
@@ -29,6 +32,7 @@ public final class DxAgent {
     private static final List<Patch> sActive = new ArrayList<>();
     private static final Map<String, String> sSkipped = new LinkedHashMap<>();
     private static DxConfig sConfig;
+    private static ShaderFixerService sShaderFixer;
 
     private DxAgent() {
     }
@@ -40,6 +44,9 @@ public final class DxAgent {
         list.add(new NarratorPatch());
         list.add(new ShaderSourcePatch());
         list.add(new FrameHookPatch());
+        list.add(new VulkanDiagPatch());
+        list.add(new VulkanModSwapchainPatch());
+        list.add(new MinecraftVulkanPatch());
         return list;
     }
 
@@ -52,7 +59,9 @@ public final class DxAgent {
             ClasspathProbe probe = new ClasspathProbe(
                     sConfig.classpath.isEmpty() ? System.getProperty("java.class.path") : sConfig.classpath);
             for (Patch patch : allPatches()) {
-                boolean wanted = sConfig.enabled(patch.id()) || ("benchmark".equals(patch.id()) && sConfig.benchmark);
+                boolean wanted = sConfig.enabled(patch.id()) || ("benchmark".equals(patch.id()) && sConfig.benchmark)
+                        || (sConfig.vulkanDiag && ("vulkan_diag".equals(patch.id()) || "vulkanmod_swapchain".equals(patch.id())))
+                        || (sConfig.minecraftVulkan && ("vulkan_diag".equals(patch.id()) || "mc_vulkan_divisor".equals(patch.id())));
                 if (!wanted) continue;
                 String reason = patch.checkCompatibility(probe, sConfig);
                 if (reason != null) {
@@ -67,12 +76,21 @@ public final class DxAgent {
                 System.getProperties().put(LazyDfuPatch.NOOP_EXECUTOR_KEY, new LazyDfuPatch.NoopExecutor());
             }
             if (isActive("shader_fix")) {
-                System.getProperties().put(ShaderSourcePatch.FIXER_KEY, new ShaderFixerService(sConfig.outputDir));
+                sShaderFixer = new ShaderFixerService(sConfig.outputDir);
+                System.getProperties().put(ShaderSourcePatch.FIXER_KEY, sShaderFixer);
             }
             if (isActive("benchmark")) {
                 BenchRecorder recorder = new BenchRecorder(sConfig, DxAgent::reportJson);
                 System.getProperties().put(FrameHookPatch.SINK_KEY, recorder);
                 recorder.start();
+            }
+            if (isActive("vulkan_diag")) {
+                VulkanDiag diag = new VulkanDiag(sConfig.outputDir);
+                diag.checkNatives();
+                System.getProperties().put(VulkanDiagPatch.SINK_KEY, diag);
+            }
+            if (isActive("mc_vulkan_divisor")) {
+                System.getProperties().put(MinecraftVulkanPatch.CHECK_KEY, new VulkanDivisorCheck());
             }
             Runtime.getRuntime().addShutdownHook(new Thread(DxAgent::writeReport, "DX-Optimizer-report"));
             if (!sActive.isEmpty()) inst.addTransformer(new Transformer());
@@ -98,7 +116,7 @@ public final class DxAgent {
             for (Patch patch : sActive) {
                 if (!patch.wantsClass(className) || !patch.quickMatch(current)) continue;
                 try {
-                    byte[] out = patch.transform(className, current);
+                    byte[] out = patch.transform(loader, className, current);
                     if (out != null) {
                         current = out;
                         changed = true;
@@ -128,7 +146,12 @@ public final class DxAgent {
                 firstClass = false;
                 sb.append('"').append(BenchRecorder.escape(cls)).append('"');
             }
-            sb.append("]}");
+            sb.append(']');
+            if ("shader_fix".equals(p.id()) && sShaderFixer != null) {
+                sb.append(", \"shadersChecked\": ").append(sShaderFixer.checkedShaders())
+                        .append(", \"shadersChanged\": ").append(sShaderFixer.fixedShaders());
+            }
+            sb.append('}');
         }
         for (Map.Entry<String, String> e : sSkipped.entrySet()) {
             if (!first) sb.append(", ");

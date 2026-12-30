@@ -24,8 +24,13 @@ public final class DxConfig {
     public final long benchWarmupMs;
     /** Библиотеки игры для проверки совместимости; пусто — java.class.path (на iOS он дополняется после агента). */
     public final String classpath;
+    /** В сборке есть VulkanMod: диагностика [DX Vulkan] и исправление пересоздания swapchain. */
+    public final boolean vulkanDiag;
+    /** Официальный Vulkan-бэкенд Minecraft 26.2+: диагностика [DX Vulkan] и необязательный vertex divisor. */
+    public final boolean minecraftVulkan;
 
-    private DxConfig(Set<String> patches, boolean benchmark, File outputDir, String profile, String renderer, String mainClass, long benchWarmupMs, String classpath) {
+    private DxConfig(Set<String> patches, boolean benchmark, File outputDir, String profile, String renderer, String mainClass,
+                     long benchWarmupMs, boolean vulkanDiag, boolean minecraftVulkan, String classpath) {
         this.patches = Collections.unmodifiableSet(patches);
         this.benchmark = benchmark;
         this.outputDir = outputDir;
@@ -33,6 +38,8 @@ public final class DxConfig {
         this.renderer = renderer;
         this.mainClass = mainClass;
         this.benchWarmupMs = benchWarmupMs;
+        this.vulkanDiag = vulkanDiag;
+        this.minecraftVulkan = minecraftVulkan;
         this.classpath = classpath;
     }
 
@@ -69,6 +76,8 @@ public final class DxConfig {
                 p.getProperty("renderer", "unknown"),
                 p.getProperty("mainClass", ""),
                 Long.parseLong(p.getProperty("benchWarmupMs", "5000")),
+                Boolean.parseBoolean(p.getProperty("vulkanDiag", "false")),
+                Boolean.parseBoolean(p.getProperty("minecraftVulkan", "false")),
                 p.getProperty("classpath", ""));
     }
 }

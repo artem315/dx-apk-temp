@@ -47,5 +47,6 @@ test {
     systemProperty "dx.agentJar", shadowJar.archiveFile.get().asFile.absolutePath
     // Тесты на настоящих jar Minecraft качают файлы с серверов Mojang: DX_NETWORK_TESTS=1
     environment "DX_NETWORK_TESTS", System.getenv("DX_NETWORK_TESTS") ?: "0"
+    environment "DX_TEST_MC_JARS", System.getenv("DX_TEST_MC_JARS") ?: ""
     testLogging { events "passed", "skipped", "failed"; showStandardStreams = true; exceptionFormat = "full" }
 }

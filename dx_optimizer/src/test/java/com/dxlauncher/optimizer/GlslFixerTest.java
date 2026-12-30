@@ -36,6 +36,20 @@ public class GlslFixerTest {
         assertCompiles(r.source, true);
     }
 
+    /** Как в gbuffers_water.fsh SEUS PTGI HRR: локальная переменная и параметр с тем же именем, что у входа. */
+    @Test
+    public void shadowedNamesAreNotInputWrites() throws Exception {
+        String src = "#version 330\nin vec3 viewVector;\nout vec4 fragColor;\n"
+                + "vec3 parallax(in vec3 position, in vec3 viewVector) {\n  vec3 step = viewVector * 0.5;\n  return position + step;\n}\n"
+                + "vec3 waves(vec3 p) {\n  vec3 viewVector = normalize(p);\n  viewVector = normalize(viewVector);\n  return parallax(p, viewVector);\n}\n"
+                + "void main() {\n  fragColor = vec4(waves(viewVector), 1.0);\n}\n";
+        GlslFixer.Result r = GlslFixer.fix(src);
+        assertFalse("шейдер без записи во вход не должен меняться: " + r.fixedNames, r.changed());
+        String real = src.replace("  fragColor = vec4", "  viewVector.x += 1.0;\n  fragColor = vec4");
+        GlslFixer.Result r2 = GlslFixer.fix(real);
+        assertEquals("[viewVector]", r2.fixedNames.toString());
+    }
+
     @Test
     public void swizzleCompoundAndIncrement() throws Exception {
         String src = "#version 120\nvarying vec4 color;\nvarying float depth;\nvarying vec2 a, b;\n"

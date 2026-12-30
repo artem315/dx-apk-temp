@@ -16,6 +16,7 @@ import java.util.function.BiFunction;
 public final class ShaderFixerService implements BiFunction<Object, Object, Object> {
     private final File mLog;
     private int mFixedShaders;
+    private int mCheckedShaders;
 
     public ShaderFixerService(File outputDir) {
         mLog = new File(outputDir, "shader_fixes.log");
@@ -42,6 +43,9 @@ public final class ShaderFixerService implements BiFunction<Object, Object, Obje
     }
 
     private CharSequence fix(Object shaderId, String text, CharSequence unchanged) {
+        synchronized (this) {
+            mCheckedShaders++;
+        }
         GlslFixer.Result r = GlslFixer.fix(text);
         if (!r.changed()) return unchanged;
         synchronized (this) {
@@ -57,5 +61,10 @@ public final class ShaderFixerService implements BiFunction<Object, Object, Obje
 
     public synchronized int fixedShaders() {
         return mFixedShaders;
+    }
+
+    /** Сколько исходников шейдеров прошло через glShaderSource (изменённые и нет). */
+    public synchronized int checkedShaders() {
+        return mCheckedShaders;
     }
 }

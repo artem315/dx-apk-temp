@@ -89,7 +89,7 @@ public final class GlslFixer {
         Map<Integer, List<Decl>> fixesByLine = new LinkedHashMap<>();
         List<String> fixed = new ArrayList<>();
         for (Decl d : decls) {
-            if (!isWritten(code, d.name)) continue;
+            if (!isWrittenGlobal(code, d.name)) continue;
             fixesByLine.computeIfAbsent(d.line, k -> new ArrayList<>()).add(d);
             fixed.add(d.name);
         }
@@ -167,11 +167,69 @@ public final class GlslFixer {
 
     /** Есть ли запись: присваивание (=, +=, ...), инкремент/декремент, в том числе в компоненту или элемент. */
     static boolean isWritten(String code, String name) {
+        return !writes(code, name).isEmpty();
+    }
+
+    /**
+     * Есть ли запись именно в глобальную переменную: записи внутри функции, где это имя объявлено заново
+     * (параметром или локальной переменной), относятся к локальной переменной, и менять шейдер не нужно.
+     */
+    static boolean isWrittenGlobal(String code, String name) {
+        for (int pos : writes(code, name)) {
+            int[] fn = enclosingFunction(code, pos);
+            // Сама запись может быть объявлением с инициализатором («vec3 name = ...»), поэтому берём и её.
+            int end = code.indexOf(';', pos);
+            end = end < 0 || (fn != null && end > fn[1]) ? (fn != null ? fn[1] : code.length()) : end + 1;
+            if (fn == null || !redeclared(code.substring(fn[0], end), name)) return true;
+        }
+        return false;
+    }
+
+    private static List<Integer> writes(String code, String name) {
         String n = Pattern.quote(name);
         Pattern assign = Pattern.compile("(?<![\\w.])" + n + "\\s*(?:\\[[^\\]]*\\])?\\s*(?:\\.\\s*\\w+)?\\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)");
         Pattern incDec = Pattern.compile("(?:\\+\\+|--)\\s*" + n + "\\b|(?<![\\w.])" + n + "\\s*(?:\\[[^\\]]*\\])?\\s*(?:\\.\\s*\\w+)?\\s*(?:\\+\\+|--)");
         // Объявление самой переменной содержит '=' только у uniform с инициализатором — их DECL не ловит.
-        return assign.matcher(code).find() || incDec.matcher(code).find();
+        List<Integer> out = new ArrayList<>();
+        Matcher a = assign.matcher(code);
+        while (a.find()) out.add(a.start());
+        Matcher i = incDec.matcher(code);
+        while (i.find()) out.add(i.start());
+        return out;
+    }
+
+    private static final String TYPES = "(?:float|int|uint|bool|double|[biud]?vec[234]|d?mat[234](?:x[234])?)";
+
+    /** Объявлено ли имя в куске функции: параметр или локальная переменная встроенного типа GLSL. */
+    private static boolean redeclared(String functionPart, String name) {
+        Pattern decl = Pattern.compile("(?<![\\w.])(?:(?:const|in|out|inout|highp|mediump|lowp)\\s+)*" + TYPES
+                + "\\s+(?:\\w+\\s*(?:\\[[^\\]]*\\])?\\s*(?:=[^,;()]*)?,\\s*)*" + Pattern.quote(name) + "\\s*(?:\\[[^\\]]*\\])?\\s*[=;,)\\[]");
+        return decl.matcher(functionPart).find();
+    }
+
+    /** Начало заголовка и конец тела функции верхнего уровня, внутри которой стоит pos, или null. */
+    private static int[] enclosingFunction(String code, int pos) {
+        int depth = 0;
+        int open = -1;
+        for (int c = 0; c < code.length(); c++) {
+            char ch = code.charAt(c);
+            if (ch == '{') {
+                if (depth == 0) open = c;
+                depth++;
+            } else if (ch == '}') {
+                depth = Math.max(0, depth - 1);
+                if (depth == 0 && open >= 0) {
+                    if (open < pos && pos < c) {
+                        int header = code.lastIndexOf(';', open);
+                        int prevBlock = code.lastIndexOf('}', open);
+                        int start = Math.max(header, prevBlock) + 1;
+                        return new int[]{Math.max(0, start), c};
+                    }
+                    open = -1;
+                }
+            }
+        }
+        return null;
     }
 
     private static void trackDirective(List<Frame> stack, String directive) {

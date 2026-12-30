@@ -33,6 +33,11 @@ public abstract class Patch {
     /** Изменённые байты или null, если в классе нечего менять. */
     public abstract byte[] transform(String className, byte[] bytes);
 
+    /** То же, но с загрузчиком класса: патчу может понадобиться прочитать соседний класс. */
+    public byte[] transform(ClassLoader loader, String className, byte[] bytes) {
+        return transform(className, bytes);
+    }
+
     public boolean quickMatch(byte[] classBytes) {
         return containsAll(classBytes);
     }
