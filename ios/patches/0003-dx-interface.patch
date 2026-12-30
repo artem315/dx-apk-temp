@@ -1,0 +1,174 @@
+diff --git a/Natives/CMakeLists.txt b/Natives/CMakeLists.txt
+index 08004e6..4bc9ddb 100644
+--- a/Natives/CMakeLists.txt
++++ b/Natives/CMakeLists.txt
+@@ -106,6 +106,18 @@ add_executable(AngelAuraAmethyst
+   authenticator/LocalAuthenticator.m
+   authenticator/MicrosoftAuthenticator.m
+ 
++  dx/DXContent.m
++  dx/DXGame.m
++  dx/DXHome.m
++  dx/DXKit.m
++  dx/DXMods.m
++  dx/DXNet.m
++  dx/DXPacks.m
++  dx/DXPerf.m
++  dx/DXSettings.m
++  dx/DXShaders.m
++  dx/ed25519.c
++
+   ctxbridges/gl_bridge.m
+   ctxbridges/osm_bridge.m
+  
+diff --git a/Natives/JavaLauncher.m b/Natives/JavaLauncher.m
+index 1d0e06f..628774c 100644
+--- a/Natives/JavaLauncher.m
++++ b/Natives/JavaLauncher.m
+@@ -14,6 +14,7 @@
+ 
+ #import "ios_uikit_bridge.h"
+ #import "JavaLauncher.h"
++#import "dx/DXGame.h"
+ #import "LauncherPreferences.h"
+ #import "MinecraftOptionUtils.h"
+ #import "PLLogOutputView.h"
+@@ -72,7 +73,7 @@ void init_loadCustomEnv() {
+ }
+ 
+ void init_loadCustomJvmFlags(int* argc, const char** argv) {
+-    NSString *jvmargs = [PLProfiles resolveKeyForCurrentProfile:@"javaArgs"];
++    NSString *jvmargs = DXLaunchUserArgs();
+     if (jvmargs == nil) return;
+     // Make the separator happy
+     jvmargs = [jvmargs stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+@@ -100,29 +101,6 @@ void init_loadCustomJvmFlags(int* argc, const char** argv) {
+     }
+ }
+ 
+-// DX: файл настроек для Java-агента dx_optimizer; nil, если агент выключен или его нет.
+-static NSString *dx_prepareAgent(NSDictionary *version, NSString *gameDir, NSString *renderer) {
+-    NSString *jar = [NSString stringWithFormat:@"%@/dx/dx_optimizer.jar", NSBundle.mainBundle.bundlePath];
+-    if (!getPrefBool(@"general.dx_optimizer") || ![fm fileExistsAtPath:jar]) return nil;
+-    NSString *dxDir = [gameDir stringByAppendingPathComponent:@"dx"];
+-    if (![fm createDirectoryAtPath:dxDir withIntermediateDirectories:YES attributes:nil error:nil]) return nil;
+-
+-    // Игра добавляет библиотеки в classpath уже после старта агента, поэтому список передаётся сразу.
+-    NSMutableArray<NSString *> *classpath = [NSMutableArray new];
+-    for (NSDictionary *library in version[@"libraries"]) {
+-        NSString *path = library[@"downloads"][@"artifact"][@"path"];
+-        if (![library[@"skip"] boolValue] && [path isKindOfClass:NSString.class]) {
+-            [classpath addObject:[NSString stringWithFormat:@"%s/libraries/%@", getenv("GAME_DIR"), path]];
+-        }
+-    }
+-    NSString *props = [NSString stringWithFormat:
+-        @"patches=lazy_dfu\nbenchmark=true\noutputDir=%@\nprofile=IOS\nrenderer=%@\nmainClass=%@\nclasspath=%@\n",
+-        dxDir, renderer, version[@"mainClass"], [classpath componentsJoinedByString:@":"]];
+-    NSString *propsPath = [dxDir stringByAppendingPathComponent:@"optimizer.properties"];
+-    if (![props writeToFile:propsPath atomically:YES encoding:NSUTF8StringEncoding error:nil]) return nil;
+-    return [NSString stringWithFormat:@"-javaagent:%@=%@", jar, propsPath];
+-}
+-
+ int launchJVM(NSString *username, id launchTarget, int width, int height, int minVersion) {
+     NSLog(@"[JavaLauncher] Beginning JVM launch");
+ 
+@@ -244,6 +222,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+     } else {
+         allocmem = getPrefInt(@"java.allocated_memory");
+     }
++    if (!launchJar) allocmem = DXLaunchXmx(allocmem);
+     NSLog(@"[JavaLauncher] Max RAM allocation is set to %d MB", allocmem);
+     if (!validateVirtualMemorySpace(allocmem)) {
+         UIKit_returnToSplitView();
+@@ -257,6 +236,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+ 
+     // Setup options.txt
+     [MinecraftOptionUtils setupOptionsAtGameDir:gameDir];
++    if (!launchJar) DXLaunchOptions(gameDir);
+     
+     int margc = -1;
+     const char *margv[1000];
+@@ -266,7 +246,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+     if (!launchJar) {
+         margv[++margc] = "-Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader";
+     }
+-    margv[++margc] = "-Xms128M";
++    margv[++margc] = [NSString stringWithFormat:@"-Xms%dM", launchJar ? 128 : DXLaunchXms(allocmem)].UTF8String;
+     margv[++margc] = [NSString stringWithFormat:@"-Xmx%dM", allocmem].UTF8String;
+     margv[++margc] = [NSString stringWithFormat:@"-Djava.library.path=%@/Frameworks", NSBundle.mainBundle.bundlePath].UTF8String;
+     margv[++margc] = [NSString stringWithFormat:@"-Duser.dir=%@", gameDir].UTF8String;
+@@ -295,7 +275,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+     }
+ 
+     if (!launchJar) {
+-        NSString *dxAgent = dx_prepareAgent(launchTarget, gameDir, @(getenv("RENDERER")));
++        NSString *dxAgent = DXLaunchAgent(launchTarget, gameDir, @(getenv("RENDERER")));
+         if (dxAgent) {
+             margv[++margc] = dxAgent.UTF8String;
+         }
+@@ -305,6 +285,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+     // Workaround random stack guard allocation crashes
+     margv[++margc] = "-XX:+UnlockExperimentalVMOptions";
+     margv[++margc] = "-XX:+DisablePrimordialThreadGuardPages";
++    if (!launchJar) DXLaunchFlags(launchTarget, gameDir, @(getenv("RENDERER")), javaHome, allocmem, &margc, margv);
+ 
+     // On iOS 26, use mirror mapped JIT by default
+     if (@available(iOS 26.0, *)) {
+diff --git a/Natives/LauncherSplitViewController.m b/Natives/LauncherSplitViewController.m
+index 2d53376..68e6a6c 100644
+--- a/Natives/LauncherSplitViewController.m
++++ b/Natives/LauncherSplitViewController.m
+@@ -1,6 +1,6 @@
+ #import "LauncherSplitViewController.h"
+ #import "LauncherMenuViewController.h"
+-#import "LauncherProfilesViewController.h"
++#import "dx/DXPages.h"
+ #import "LauncherNavigationController.h"
+ #import "LauncherPreferences.h"
+ #import "utils.h"
+@@ -16,6 +16,8 @@ extern NSMutableDictionary *prefDict;
+ - (void)viewDidLoad {
+     [super viewDidLoad];
+     self.view.backgroundColor = UIColor.systemBackgroundColor;
++    self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
++    self.presentsWithGesture = NO;
+     if ([getPrefObject(@"control.control_safe_area") length] == 0) {
+         setPrefObject(@"control.control_safe_area", NSStringFromUIEdgeInsets(getDefaultSafeArea()));
+     }
+@@ -23,8 +25,8 @@ extern NSMutableDictionary *prefDict;
+     self.delegate = self;
+ 
+     UINavigationController *masterVc = [[UINavigationController alloc] initWithRootViewController:[[LauncherMenuViewController alloc] init]];
+-    LauncherNavigationController *detailVc = [[LauncherNavigationController alloc] initWithRootViewController:[[LauncherProfilesViewController alloc] init]];
+-    detailVc.toolbarHidden = NO;
++    LauncherNavigationController *detailVc = [[LauncherNavigationController alloc] initWithRootViewController:[[DXHomeViewController alloc] init]];
++    detailVc.toolbarHidden = YES; // DX: прогресс и запуск показывает главный экран
+ 
+     self.viewControllers = @[masterVc, detailVc];
+     [self changeDisplayModeForSize:self.view.frame.size];
+@@ -47,6 +49,9 @@ extern NSMutableDictionary *prefDict;
+ }
+ 
+ - (void)changeDisplayModeForSize:(CGSize)size {
++    // DX: аккаунт и меню на главном экране, боковая панель не нужна.
++    self.preferredDisplayMode = UISplitViewControllerDisplayModeSecondaryOnly;
++    return;
+     BOOL isPortrait = size.height > size.width;
+     if (self.preferredDisplayMode == 0 || self.displayMode != UISplitViewControllerDisplayModeSecondaryOnly) {
+         if(!getPrefBool(@"general.hidden_sidebar")) {
+diff --git a/Natives/PLPreferences.m b/Natives/PLPreferences.m
+index 9b41761..cc8938b 100644
+--- a/Natives/PLPreferences.m
++++ b/Natives/PLPreferences.m
+@@ -16,6 +16,11 @@
+             @"check_sha": @YES,
+             @"cosmetica": @NO,
+             @"dx_optimizer": @YES,
++            @"dx_perf": @YES,
++            @"dx_packs_url": @"",
++            @"dx_packs_key": @"",
++            @"dx_packs_http": @NO,
++            @"dx_cf_key": @"",
+             @"debug_logging": @(!CONFIG_RELEASE),
+         }.mutableCopy,
+         @"video": @{ // Video & Audio

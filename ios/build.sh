@@ -1,13 +1,14 @@
 #!/bin/bash
 # DX Launcher для iOS: закреплённая версия Amethyst-iOS (GPLv3) + патчи и ресурсы DX.
 #   ios/build.sh prepare [папка]   исходники с патчами (работает и в Linux)
+#   ios/build.sh check [папка]     быстрая проверка синтаксиса кода DX (macOS)
 #   ios/build.sh ipa [папка]       .ipa без подписи (нужны macOS, Xcode, JDK 8, cmake, gmake, ldid)
 #   ios/build.sh simulator [папка] копия приложения для симулятора из уже собранной .ipa
 set -euo pipefail
 
 UPSTREAM=https://github.com/AngelAuraMC/Amethyst-iOS
 COMMIT=f98c4133c72d39e06ceac42b57cc4477c52105fc
-VERSION=1.0
+VERSION=1.1
 
 IOS=$(cd "$(dirname "$0")" && pwd)
 MODE=${1:-ipa}
@@ -28,7 +29,10 @@ prepare() {
     find "$SRC/Natives/resources" -name '*.strings' -print0 \
         | xargs -0 perl -CSD -pi -e 's/\bAmethyst\b(?!-MeloNX)/DX Launcher/g; s/Angel Aura DX Launcher/DX Launcher/g'
     perl -CSD -pi -e 's/\bAmethyst\b(?!-MeloNX)/DX Launcher/g if /showDialog/' "$SRC/Natives/JavaLauncher.m"
-    perl -CSD -pi -e 's/(Angel Aura )?\bAmethyst\b/DX Launcher/g' "$SRC/Natives/Info.plist"
+    perl -CSD -pi -e 's/(Angel Aura )?\bAmethyst\b/DX Launcher/g; s|<string>1\.0</string>|<string>'$VERSION'</string>|' "$SRC/Natives/Info.plist"
+    perl -pi -e 's/^(VERSION\s*:=).*/$1 '$VERSION'/' "$SRC/Makefile"
+
+    perl -pi -e 's|^<dict>$|<dict>\n\t<key>NSAppTransportSecurity</key>\n\t<dict><key>NSAllowsLocalNetworking</key><true/></dict>|' "$SRC/Natives/Info.plist"
 
     local assets=$SRC/Natives/Assets.xcassets icon
     for icon in Light Dark Development; do
@@ -42,9 +46,24 @@ prepare() {
         > "$assets/AppLogo.imageset/Contents.json"
 
     mkdir -p "$SRC/Natives/resources/dx"
+    cp -R "$IOS/src/dx" "$SRC/Natives/dx"
+    cp -R "$IOS/resources/dx/." "$SRC/Natives/resources/dx/"
     cp "$IOS/resources/welcome.html" "$SRC/Natives/resources/dx/"
     cp "$AGENT" "$SRC/Natives/resources/dx/dx_optimizer.jar"
     cp "$SRC/LICENSE" "$SRC/Natives/resources/dx/LICENSE-GPLv3.txt"
+}
+
+check() {
+    prepare
+    local n=$SRC/Natives f fail=0
+    printf '#define CONFIG_%s\n' 'RELEASE 1' 'TYPE "release"' 'BRANCH "x"' 'COMMIT "x"' 'CURSEFORGE_API_KEY nil' > "$n/config.h"
+    for f in "$n"/dx/*.m "$n"/dx/*.c "$n"/{JavaLauncher,LauncherSplitViewController,PLPreferences}.m; do
+        xcrun -sdk iphoneos clang -fsyntax-only -target arm64-apple-ios14.0 -fobjc-arc -fcommon -ferror-limit=0 -Wall \
+            -Wno-deprecated-declarations -Wno-unused-variable -I"$n" -I"$n/external/AFNetworking/AFNetworking" \
+            -I"$n/external/AFNetworking/UIKit+AFNetworking" -I"$n/external/DBNumberedSlider/Classes" -I"$n/external/UnzipKit" \
+            -I"$n/external/NRFileManager" -I"$n/external/fishhook" "$f" || fail=1
+    done
+    return $fail
 }
 
 ipa() {
@@ -52,7 +71,7 @@ ipa() {
     # -k: при ошибке собрать всё остальное, чтобы в журнале были сразу все ошибки.
     (cd "$SRC" && MAKEFLAGS=-k gmake package PLATFORM=2 RUNNER=0 BOOTJDK="${BOOTJDK:-$JAVA_HOME/bin}")
     mkdir -p "$IOS/build/out"
-    cp "$SRC/artifacts/com.dxlauncher.ios-1.0-ios.ipa" "$IOS/build/out/DX-Launcher-iOS-$VERSION.ipa"
+    cp "$SRC/artifacts/com.dxlauncher.ios-$VERSION-ios.ipa" "$IOS/build/out/DX-Launcher-iOS-$VERSION.ipa"
     ls -la "$IOS/build/out"
 }
 
