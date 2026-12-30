@@ -195,7 +195,20 @@ static void DXFinishInstaller(DXInstance *i) {
     if (![found isEqualToString:i.versionId]) [i setValue:found key:@"lastVersionId"];
 }
 
+BOOL DXJITBlocked(void) {
+    return !getEntitlementValue(@"get-task-allow") && !getEntitlementValue(@"jb.pmap_cs.custom_trust")
+        && !isJITEnabled(false) && !getenv("SIMULATOR_DEVICE_NAME") && !NSProcessInfo.processInfo.macCatalystApp;
+}
+
+// Без этой проверки движок бесконечно ждал бы JIT.
+static BOOL DXStopWithoutJIT(void) {
+    if (!DXJITBlocked() || getPrefBool(@"debug.debug_skip_wait_jit")) return NO;
+    DXAlert(DXS(@"dx_jit_blocked_title"), [NSString stringWithFormat:@"%@\n\n%@", DXS(@"dx_jit_blocked"), DXS(@"dx_jit_blocked_data")]);
+    return YES;
+}
+
 void DXRunInstaller(DXInstance *i) {
+    if (DXStopWithoutJIT()) return;
     NSString *jar = [i dx:@"installer"];
     NSString *path = [i.dxDir stringByAppendingPathComponent:jar ?: @""];
     if (!jar.length || ![fm fileExistsAtPath:path]) return;
@@ -228,6 +241,7 @@ void DXPlay(void) {
         DXAlert(nil, DXS(@"dx_play_no_instance"));
         return;
     }
+    if (DXStopWithoutJIT()) return;
     DXFinishInstaller(i);
     if ([[i dx:@"installer"] length]) {
         DXRunInstaller(i);
@@ -387,6 +401,13 @@ static NSString *DXVersionTitle(DXInstance *i) {
     row.spacing = 14;
     row.alignment = UIStackViewAlignmentCenter;
     [hero.stack addArrangedSubview:row];
+
+    if (DXJITBlocked()) {
+        DXCard *c = [self card];
+        [self text:DXS(@"dx_jit_blocked_title") size:15 color:DXOrange bold:YES in:c];
+        [self dim:DXS(@"dx_jit_blocked") in:c];
+        [self dim:DXS(@"dx_jit_blocked_data") in:c];
+    }
 
     UILabel *section = [self section:DXS(@"dx_my_instances")];
     section.userInteractionEnabled = YES;

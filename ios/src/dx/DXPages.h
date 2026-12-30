@@ -49,6 +49,7 @@
 
 LauncherNavigationController *DXNav(void);
 void DXPlay(void);
+BOOL DXJITBlocked(void);                        // подпись без get-task-allow: отладчик не подключится
 void DXShowAccounts(UIView *source, void (^done)(void));
 void DXRunInstaller(DXInstance *instance);     // официальный установщик Forge или NeoForge
 void DXOpenGameFolder(DXInstance *instance);

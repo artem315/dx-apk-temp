@@ -128,5 +128,8 @@
 "dx_pref_d_debug_always_attached_jit": ["Включайте, только если игра вылетает сразу после включения JIT", "Turn on only if the game crashes right after JIT is enabled"],
 "dx_pref_d_silence_other_audio": ["Музыка и видео из других приложений остановятся при запуске игры", "Audio from other apps stops when the game starts"],
 "dx_pref_resolution": ["Разрешение, %", "Resolution, %"],
-"dx_pref_d_auto_ram": ["Общая настройка движка. Память своей сборки меняется на странице Performance.", "Engine-wide setting. Per-instance memory is on the Performance page."]
+"dx_pref_d_auto_ram": ["Общая настройка движка. Память своей сборки меняется на странице Performance.", "Engine-wide setting. Per-instance memory is on the Performance page."],
+"dx_jit_blocked_title": ["JIT не включится: неподходящая подпись", "JIT cannot be enabled: wrong signature"],
+"dx_jit_blocked": ["При установке пропало право get-task-allow, поэтому StikDebug не видит лаунчер, а Minecraft не запустится. Так бывает после Scarlet и других магазинов с общим корпоративным сертификатом. Удалите лаунчер и установите тот же .ipa через SideStore или AltStore со своим Apple ID.", "The get-task-allow entitlement was lost during installation, so StikDebug cannot see the launcher and Minecraft will not start. This happens with Scarlet and other stores that use a shared enterprise certificate. Delete the launcher and install the same .ipa with SideStore or AltStore and your own Apple ID."],
+"dx_jit_blocked_data": ["Удаление сотрёт миры и сборки. Сначала сохраните папку DX Launcher из приложения «Файлы».", "Deleting removes worlds and instances. Save the DX Launcher folder from the Files app first."]
 }

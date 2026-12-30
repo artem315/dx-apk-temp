@@ -155,6 +155,9 @@ static NSString *DXPrefText(NSString *kind, NSString *key) {
 
     [self section:DXS(@"dx_set_debug")];
     c = [self card];
+    BOOL blocked = DXJITBlocked();
+    [self text:DXS(blocked ? @"dx_jit_blocked_title" : isJITEnabled(false) ? @"dx_jit_on" : @"dx_jit_off") size:14 color:blocked ? DXOrange : DXWhite bold:YES in:c];
+    if (blocked) [self dim:DXS(@"dx_jit_blocked") in:c];
     if (DeviceHasJITFlags(JIT_FLAG_FORCE_MIRRORED | JIT_FLAG_HAS_TXM)) [self pref:@"debug.debug_always_attached_jit" in:c];
     for (NSString *k in @[@"debug_skip_wait_jit", @"debug_hide_home_indicator", @"debug_ipad_ui", @"debug_auto_correction"]) {
         [self pref:[@"debug." stringByAppendingString:k] in:c];
