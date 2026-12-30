@@ -3,13 +3,19 @@ name: Сборка iOS
 # Только вручную: минуты macOS в приватном репозитории считаются в 10 раз дороже.
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Машина macOS (другая, если очередь долгая)
+        type: choice
+        options: [macos-15, macos-26, macos-14]
+        default: macos-15
 
 permissions:
   contents: write
 
 jobs:
   ios:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
