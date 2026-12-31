@@ -1043,7 +1043,6 @@ void DXPrepareEmbeddium(NSString *gameDir, NSArray<NSString *> *mods, NSString *
     if ([renderer hasPrefix:@"libOSMesa"]) return;
     BOOL found = NO;
     for (NSString *f in mods) if ([f.lowercaseString containsString:@"embeddium"]) found = YES;
-    NSFileManager *fm = NSFileManager.defaultManager;
     NSString *done = [gameDir stringByAppendingPathComponent:@"dx/embeddium_compact_off"];
     if (!found || [fm fileExistsAtPath:done]) return;
     NSString *file = [gameDir stringByAppendingPathComponent:@"config/embeddium-options.json"];
