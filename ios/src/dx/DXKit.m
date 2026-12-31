@@ -270,7 +270,9 @@ UILabel *DXMakeBadge(NSString *text, UIColor *color) {
     self.gradient.frame = self.bounds;
     [self sendSubviewToBack:self.gradient];
 }
+- (void)setPlain:(BOOL)v { _plain = v; self.gradient.hidden = v; [self refresh]; }
 - (void)refresh {
+    self.alpha = self.plain && self.highlighted ? 0.5 : 1;
     NSArray *colors = !self.enabled ? @[DXHex(0x3A2A55), DXHex(0x4A3470)]
         : self.highlighted ? @[DXHex(0x6427C9), DXHex(0x8B3FD6)] : @[DXPurpleDark, DXPurple];
     [self.gradient setColors:colors horizontal:YES];
@@ -553,7 +555,7 @@ static const void *DXFieldDoneKey = &DXFieldDoneKey;
 }
 
 - (void)chips:(NSArray<NSString *> *)titles selected:(NSInteger)selected in:(DXCard *)card tap:(void (^)(NSInteger))tap {
-    const NSInteger columns = titles.count <= 3 ? titles.count : 4;
+    const NSInteger columns = titles.count <= 3 ? titles.count : titles.count <= 6 && titles.count != 4 ? 3 : 4;
     UIStackView *row;
     for (NSInteger i = 0; i < (NSInteger)(titles.count + columns - 1) / columns * columns; i++) {
         if (i % columns == 0) {

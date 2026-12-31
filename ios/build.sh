@@ -8,7 +8,7 @@ set -euo pipefail
 
 UPSTREAM=https://github.com/AngelAuraMC/Amethyst-iOS
 COMMIT=f98c4133c72d39e06ceac42b57cc4477c52105fc
-VERSION=1.1
+VERSION=1.1.1
 
 IOS=$(cd "$(dirname "$0")" && pwd)
 MODE=${1:-ipa}

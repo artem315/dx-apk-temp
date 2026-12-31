@@ -131,5 +131,8 @@
 "dx_pref_d_auto_ram": ["Общая настройка движка. Память своей сборки меняется на странице Performance.", "Engine-wide setting. Per-instance memory is on the Performance page."],
 "dx_jit_blocked_title": ["JIT не включится: неподходящая подпись", "JIT cannot be enabled: wrong signature"],
 "dx_jit_blocked": ["При установке пропало право get-task-allow, поэтому StikDebug не видит лаунчер, а Minecraft не запустится. Так бывает с общим корпоративным сертификатом, например стандартным в Scarlet. Установите тот же .ipa заново: со своим сертификатом типа Development или через SideStore со своим Apple ID.", "The get-task-allow entitlement was lost during installation, so StikDebug cannot see the launcher and Minecraft will not start. This happens with a shared enterprise certificate, such as the default one in Scarlet. Install the same .ipa again with your own Development certificate, or with SideStore and your own Apple ID."],
-"dx_jit_blocked_data": ["Если перед этим придётся удалить лаунчер, сначала сохраните папку DX Launcher из приложения «Файлы»: удаление сотрёт миры и сборки.", "If you have to delete the launcher first, save the DX Launcher folder from the Files app: deleting removes worlds and instances."]
+"dx_jit_blocked_data": ["Если перед этим придётся удалить лаунчер, сначала сохраните папку DX Launcher из приложения «Файлы»: удаление сотрёт миры и сборки.", "If you have to delete the launcher first, save the DX Launcher folder from the Files app: deleting removes worlds and instances."],
+"dx_versions_offline": ["Не удалось загрузить список версий. Проверьте интернет и VPN. Установленные версии доступны.", "Could not load the version list. Check the internet and VPN. Installed versions are available."],
+"dx_versions_offline_cached": ["Не удалось обновить список: показан сохранённый.", "Could not refresh the list: showing the saved one."],
+"dx_versions_retry": ["Повторить", "Try again"]
 }

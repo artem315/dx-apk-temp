@@ -43,6 +43,7 @@ void DXConfirm(NSString *title, NSString *message, NSString *ok, void (^done)(vo
 @end
 
 @interface DXButton : UIButton
+@property(nonatomic) BOOL plain;         // без фона: значок или ссылка
 @property(nonatomic, copy) void (^onTap)(void);
 @end
 

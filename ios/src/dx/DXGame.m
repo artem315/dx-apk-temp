@@ -10,6 +10,7 @@
 #import "DXGame.h"
 
 NSString *const DXInstancesChanged = @"DXInstancesChanged";
+NSString *const DXVersionsChanged = @"DXVersionsChanged";
 #define fm NSFileManager.defaultManager
 
 #pragma mark - Версии
@@ -54,6 +55,59 @@ NSArray<NSDictionary *> *DXRemoteVersions(void) {
     return list;
 }
 
+static BOOL versionsLoading;
+static NSString *versionsError;
+
+BOOL DXVersionsLoading(void) { return versionsLoading; }
+NSString *DXVersionsError(void) { return versionsError; }
+
+static BOOL DXApplyVersions(id manifest) {
+    NSArray *versions = DXArr(manifest, @"versions");
+    if (!versions.count) return NO;
+    NSMutableArray *list = [NSMutableArray arrayWithArray:@[
+        @{@"id": @"latest-release", @"type": @"release"}, @{@"id": @"latest-snapshot", @"type": @"snapshot"}]];
+    [list addObjectsFromArray:versions];
+    remoteVersionList = list;
+    if (DXObj(manifest, @"latest")) setPrefObject(@"internal.latest_version", DXObj(manifest, @"latest"));
+    return YES;
+}
+
+void DXLoadVersions(void (^done)(void)) {
+    static NSMutableArray *waiting;
+    if (!waiting) waiting = [NSMutableArray new];
+    if (done) [waiting addObject:done];
+    void (^flush)(void) = ^{
+        NSArray *blocks = waiting.copy;
+        [waiting removeAllObjects];
+        for (void (^b)(void) in blocks) b();
+        [NSNotificationCenter.defaultCenter postNotificationName:DXVersionsChanged object:nil];
+    };
+    NSString *cache = [NSString stringWithFormat:@"%s/dx_versions.json", getenv("AME_HOME")];
+    if (!DXRemoteVersions().count) DXApplyVersions(DXReadJSON(cache));
+    if (DXRemoteVersions().count) flush();
+    if (versionsLoading) return;
+    versionsLoading = YES;
+    DXBackgroundRun(^{
+        NSError *error = nil;
+        id manifest = nil;
+        NSArray *hosts = @[@"piston-meta.mojang.com", @"launchermeta.mojang.com"];
+        for (int attempt = 0; attempt < 4 && !manifest; attempt++) {
+            if (attempt) [NSThread sleepForTimeInterval:attempt];
+            error = nil;
+            id json = DXFetchJSON([NSString stringWithFormat:@"https://%@/mc/game/version_manifest_v2.json", hosts[attempt % 2]], nil, &error);
+            if (DXArr(json, @"versions").count) manifest = json;
+            else NSLog(@"[DX] Version list, attempt %d: %@", attempt + 1, error.localizedDescription ?: @"bad answer");
+        }
+        if (manifest) DXWriteJSON(manifest, cache);
+        DXMainRun(^{
+            versionsLoading = NO;
+            versionsError = manifest ? nil : error.localizedDescription ?: DXS(@"dx_err_network");
+            if (manifest) DXApplyVersions(manifest);
+            flush();
+        });
+    });
+}
+
 NSString *DXVersionJsonPath(NSString *versionId) {
     return [NSString stringWithFormat:@"%1$s/versions/%2$@/%2$@.json", getenv("GAME_DIR"), versionId];
 }
@@ -77,7 +131,7 @@ static NSDictionary *DXVersionJson(NSString *versionId) {
 }
 
 NSString *DXRendererName(NSString *key) {
-    if ([key isEqualToString:@"auto"]) return localize(@"preference.title.renderer.debug.auto", nil);
+    if ([key isEqualToString:@"auto"]) return DXS(@"dx_memory_auto");
     if ([key isEqualToString:@ RENDERER_NAME_GL4ES]) return @"GL4ES";
     if ([key isEqualToString:@ RENDERER_NAME_MTL_ANGLE]) return @"ANGLE (Metal)";
     if ([key isEqualToString:@ RENDERER_NAME_MOBILEGLUES]) return @"MobileGlues";

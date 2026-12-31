@@ -344,7 +344,7 @@ static NSString *DXVersionTitle(DXInstance *i) {
             DXPage *shown = (id)self.navigationController.topViewController;
             if (offset && [shown isKindOfClass:DXPage.class]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
                 CGFloat max = shown.scroll.contentSize.height - shown.scroll.bounds.size.height + shown.scroll.adjustedContentInset.bottom;
-                shown.scroll.contentOffset = CGPointMake(0, MAX(0, MIN(max, atof(offset))));
+                shown.scroll.contentOffset = CGPointMake(0, MAX(-shown.scroll.adjustedContentInset.top, MIN(max, atof(offset) - shown.scroll.adjustedContentInset.top)));
             });
         });
     }
@@ -411,7 +411,10 @@ static NSString *DXVersionTitle(DXInstance *i) {
 
     UILabel *section = [self section:DXS(@"dx_my_instances")];
     section.userInteractionEnabled = YES;
-    DXButton *add = [DXButton buttonWithType:UIButtonTypeSystem];
+    DXButton *add = [DXButton buttonWithType:UIButtonTypeCustom];
+    add.plain = YES;
+    add.titleLabel.adjustsFontSizeToFitWidth = NO;
+    add.titleLabel.numberOfLines = 1;
     NSString *plus = [NSLocale.preferredLanguages.firstObject hasPrefix:@"en"] ? @"+ New" : @"+ Новая";
     [add setTitle:plus forState:UIControlStateNormal];
     [add setTitleColor:DXPurpleLight forState:UIControlStateNormal];
@@ -471,7 +474,8 @@ static NSString *DXVersionTitle(DXInstance *i) {
     if (kind) [text addArrangedSubview:DXMakeLabel(kind, 12, DXDim, NO)];
     text.axis = UILayoutConstraintAxisVertical;
 
-    DXButton *settings = [DXButton buttonWithType:UIButtonTypeSystem];
+    DXButton *settings = [DXButton buttonWithType:UIButtonTypeCustom];
+    settings.plain = YES;
     [settings setImage:DXTemplateIcon(@"settings") forState:UIControlStateNormal];
     settings.tintColor = DXWhite;
     settings.imageView.contentMode = UIViewContentModeScaleAspectFit;
@@ -516,7 +520,8 @@ static NSString *DXVersionTitle(DXInstance *i) {
     text.axis = UILayoutConstraintAxisVertical;
     text.alignment = UIStackViewAlignmentLeading;
     text.spacing = 4;
-    DXButton *edit = [DXButton buttonWithType:UIButtonTypeSystem];
+    DXButton *edit = [DXButton buttonWithType:UIButtonTypeCustom];
+    edit.plain = YES;
     [edit setImage:DXTemplateIcon(@"edit") forState:UIControlStateNormal];
     edit.tintColor = DXPurpleLight;
     edit.contentHorizontalAlignment = UIControlContentHorizontalAlignmentFill;
@@ -757,9 +762,20 @@ static NSString *DXVersionTitle(DXInstance *i) {
 @interface DXVersionPage ()
 @property(nonatomic) NSInteger tab, shown;
 @property(nonatomic) NSString *query;
+@property(nonatomic) BOOL incomplete;       // на экране нет списка или он из кеша
 @end
 
 @implementation DXVersionPage
+
+- (void)viewDidLoad {
+    if (!DXRemoteVersions().count || DXVersionsError()) DXLoadVersions(nil);
+    [super viewDidLoad];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(versionsChanged) name:DXVersionsChanged object:nil];
+}
+
+- (void)versionsChanged {
+    if (self.incomplete) [self rebuild];
+}
 
 - (void)build {
     __weak typeof(self) weak = self;
@@ -795,9 +811,21 @@ static NSString *DXVersionTitle(DXInstance *i) {
             [list addObject:@[vid, date.length >= 10 ? [date substringToIndex:10] : @""]];
         }
     }
-    if (!DXRemoteVersions().count && self.tab != 2) {
-        [self dim:DXS(@"dx_versions_offline") in:[self card]];
-        return;
+    BOOL have = DXRemoteVersions().count > 0;
+    self.incomplete = self.tab != 2 && (!have || DXVersionsError());
+    if (self.incomplete) {
+        DXCard *c = [self card];
+        if (DXVersionsLoading()) {
+            [self dim:DXS(@"dx_loading") in:c];
+        } else {
+            [self dim:DXS(have ? @"dx_versions_offline_cached" : @"dx_versions_offline") in:c];
+            if (DXVersionsError()) [self dim:DXVersionsError() in:c];
+            [self button:DXS(@"dx_versions_retry") in:c tap:^{
+                DXLoadVersions(nil);
+                [weak rebuild];
+            }];
+        }
+        if (!have) return;
     }
     if (!list.count) [self dim:DXS(@"dx_versions_empty") in:[self card]];
     for (NSArray *v in [list subarrayWithRange:NSMakeRange(0, MIN(list.count, (NSUInteger)self.shown))]) {

@@ -125,6 +125,41 @@ index 1d0e06f..628774c 100644
  
      // On iOS 26, use mirror mapped JIT by default
      if (@available(iOS 26.0, *)) {
+diff --git a/Natives/LauncherNavigationController.m b/Natives/LauncherNavigationController.m
+index eee30d9..5106c06 100644
+--- a/Natives/LauncherNavigationController.m
++++ b/Natives/LauncherNavigationController.m
+@@ -17,6 +17,7 @@
+ #import "UIKit+hook.h"
+ #import "ios_uikit_bridge.h"
+ #import "utils.h"
++#import "dx/DXGame.h"
+ 
+ #import <objc/runtime.h>
+ #include <sys/time.h>
+@@ -187,18 +188,10 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+         @{@"id": @"latest-snapshot", @"type": @"snapshot"}
+     ].mutableCopy;
+ 
+-    AFHTTPSessionManager *manager = [AFHTTPSessionManager manager];
+-    [manager GET:@"https://piston-meta.mojang.com/mc/game/version_manifest_v2.json" parameters:nil headers:nil progress:^(NSProgress * _Nonnull progress) {
+-        self.progressViewMain.progress = progress.fractionCompleted;
+-    } success:^(NSURLSessionTask *task, NSDictionary *responseObject) {
+-        [remoteVersionList addObjectsFromArray:responseObject[@"versions"]];
+-        NSDebugLog(@"[VersionList] Got %d versions", remoteVersionList.count);
+-        setPrefObject(@"internal.latest_version", responseObject[@"latest"]);
+-        [(id)(self.buttonInstall ?: self.buttonInstallItem) setEnabled:YES];
+-    } failure:^(NSURLSessionTask *operation, NSError *error) {
+-        NSDebugLog(@"[VersionList] Warning: Unable to fetch version list: %@", error.localizedDescription);
+-        [(id)(self.buttonInstall ?: self.buttonInstallItem) setEnabled:YES];
+-    }];
++    // Кеш, повторные попытки и запасной адрес: DXGame.m
++    DXLoadVersions(^{
++        if (!self.task) [(id)(self.buttonInstall ?: self.buttonInstallItem) setEnabled:YES];
++    });
+ }
+ 
+ // Invoked by: startup, instance change event
 diff --git a/Natives/LauncherSplitViewController.m b/Natives/LauncherSplitViewController.m
 index 2d53376..68e6a6c 100644
 --- a/Natives/LauncherSplitViewController.m

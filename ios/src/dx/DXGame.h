@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 
 extern NSString *const DXInstancesChanged;
+extern NSString *const DXVersionsChanged;
 
 @interface DXInstance : NSObject
 @property(nonatomic, readonly) NSString *name;
@@ -47,6 +48,10 @@ NSComparisonResult DXCompareVersions(NSString *a, NSString *b);
 BOOL DXVersionUnsupported(NSString *mc);    // версии на SDL, которых движок iOS не запускает
 NSString *DXResolveVersion(NSString *versionId);
 NSArray<NSDictionary *> *DXRemoteVersions(void);
+// Список версий Mojang: сначала сохранённый, потом свежий из сети. done приходит в главном потоке, когда списком можно пользоваться.
+void DXLoadVersions(void (^done)(void));
+BOOL DXVersionsLoading(void);
+NSString *DXVersionsError(void);        // nil, если последняя загрузка удалась
 NSString *DXVersionJsonPath(NSString *versionId);
 
 // Загрузчики. Вызывать из фонового потока.
