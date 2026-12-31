@@ -68,7 +68,7 @@ index f4e1195..3c29460 100644
      }
  }
 diff --git a/Natives/JavaLauncher.m b/Natives/JavaLauncher.m
-index 1d0e06f..628774c 100644
+index 1d0e06f..0afc3d9 100644
 --- a/Natives/JavaLauncher.m
 +++ b/Natives/JavaLauncher.m
 @@ -14,6 +14,7 @@
@@ -126,15 +126,21 @@ index 1d0e06f..628774c 100644
      NSLog(@"[JavaLauncher] Max RAM allocation is set to %d MB", allocmem);
      if (!validateVirtualMemorySpace(allocmem)) {
          UIKit_returnToSplitView();
-@@ -257,6 +236,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -255,8 +234,13 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+         return 1;
+     }
  
++    // Без этого относительные пути (logs/latest.log, журнал установщика Forge) указывают на корень системы.
++    [fm createDirectoryAtPath:gameDir withIntermediateDirectories:YES attributes:nil error:nil];
++    if (chdir(gameDir.fileSystemRepresentation)) NSLog(@"[DX] chdir failed: %s", strerror(errno));
++
      // Setup options.txt
      [MinecraftOptionUtils setupOptionsAtGameDir:gameDir];
 +    if (!launchJar) DXLaunchOptions(gameDir);
      
      int margc = -1;
      const char *margv[1000];
-@@ -266,7 +246,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -266,7 +250,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
      if (!launchJar) {
          margv[++margc] = "-Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader";
      }
@@ -143,7 +149,7 @@ index 1d0e06f..628774c 100644
      margv[++margc] = [NSString stringWithFormat:@"-Xmx%dM", allocmem].UTF8String;
      margv[++margc] = [NSString stringWithFormat:@"-Djava.library.path=%@/Frameworks", NSBundle.mainBundle.bundlePath].UTF8String;
      margv[++margc] = [NSString stringWithFormat:@"-Duser.dir=%@", gameDir].UTF8String;
-@@ -295,7 +275,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -295,7 +279,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
      }
  
      if (!launchJar) {
@@ -152,7 +158,7 @@ index 1d0e06f..628774c 100644
          if (dxAgent) {
              margv[++margc] = dxAgent.UTF8String;
          }
-@@ -305,6 +285,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -305,6 +289,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
      // Workaround random stack guard allocation crashes
      margv[++margc] = "-XX:+UnlockExperimentalVMOptions";
      margv[++margc] = "-XX:+DisablePrimordialThreadGuardPages";

@@ -149,9 +149,19 @@ BOOL DXInstallLoader(DXInstance *instance, NSString *loader, NSString *mc, NSStr
         return YES;
     }
     NSString *expected = DXExpectedVersionId(loader, mc, version);
-    BOOL ready = [fm fileExistsAtPath:DXVersionJsonPath(expected)];
-    NSString *jar = nil;
-    if (!ready && !(jar = DXDownloadInstaller(loader, mc, version, error))) return NO;
+    NSString *jar = DXDownloadInstaller(loader, mc, version, error);
+    if (!jar) return NO;
+    NSArray *outputs = DXInstallerOutputs(jar);
+    if (!outputs) {
+        [fm removeItemAtPath:jar error:nil];
+        if (error) *error = DXError(DXS(@"dx_installer_broken"));
+        return NO;
+    }
+    // Описание версии установщик пишет в самом начале, поэтому одного его мало.
+    if ([fm fileExistsAtPath:DXVersionJsonPath(expected)] && DXOutputsReady(outputs)) {
+        [fm removeItemAtPath:jar error:nil];
+        jar = nil;
+    }
     if (jar) {
         // Временная папка может очиститься до запуска установщика.
         NSString *kept = [instance.dxDir stringByAppendingPathComponent:jar.lastPathComponent];
@@ -162,6 +172,7 @@ BOOL DXInstallLoader(DXInstance *instance, NSString *loader, NSString *mc, NSStr
     }
     dispatch_sync(dispatch_get_main_queue(), ^{
         [instance setDx:mc key:@"mc"];
+        [instance setDx:outputs key:@"outputs"];
         [instance setDx:jar key:@"installer"];
         [instance setDx:jar ? loader : nil key:@"installerLoader"];
         instance.versionId = expected;
@@ -189,6 +200,12 @@ static void DXFinishInstaller(DXInstance *i) {
         }
     }
     if (!found) return;
+    NSArray *outputs = [i dx:@"outputs"];
+    if (!outputs) {
+        outputs = DXInstallerOutputs([i.dxDir stringByAppendingPathComponent:jar]);
+        [i setDx:outputs key:@"outputs"];
+    }
+    if (!DXOutputsReady(outputs)) return;
     [fm removeItemAtPath:[i.dxDir stringByAppendingPathComponent:jar] error:nil];
     [i setDx:nil key:@"installer"];
     [i setDx:nil key:@"installerLoader"];
@@ -207,6 +224,51 @@ static BOOL DXStopWithoutJIT(void) {
     return YES;
 }
 
+// Forge/NeoForge числится установленным, но файлов установщика нет: установка в прошлый раз оборвалась.
+static BOOL DXRepairLoader(DXInstance *i) {
+    NSString *vid = i.versionId, *loader, *version, *mc = i.mcVersion, *folder;
+    if ([[i dx:@"installer"] length]) return NO;
+    NSArray *outputs = [i dx:@"outputs"];
+    if (outputs && DXOutputsReady(outputs)) return NO;
+    NSRange r = [vid rangeOfString:@"-forge-"];
+    if ([vid hasPrefix:@"neoforge-"]) {
+        loader = @"neoforge";
+        version = [vid substringFromIndex:9];
+        folder = [@"net/neoforged/neoforge/" stringByAppendingString:version];
+    } else if (r.location != NSNotFound) {
+        mc = [vid substringToIndex:r.location];
+        version = [vid substringFromIndex:NSMaxRange(r)];
+        NSString *json = [NSString stringWithContentsOfFile:DXVersionJsonPath(vid) encoding:NSUTF8StringEncoding error:nil];
+        BOOL neo = [json containsString:@"net.neoforged"];
+        loader = neo ? @"neoforge" : @"forge";
+        folder = [NSString stringWithFormat:@"net/%@/forge/%@-%@", neo ? @"neoforged" : @"minecraftforge", mc, version];
+        if (neo) version = [NSString stringWithFormat:@"%@-%@", mc, version];
+    } else {
+        return NO;
+    }
+    if (!outputs) {
+        // Сборка из прежней версии лаунчера: достаточно готового клиента загрузчика.
+        NSString *root = [NSString stringWithFormat:@"%s/libraries", getenv("GAME_DIR")];
+        for (NSString *f in [fm contentsOfDirectoryAtPath:[root stringByAppendingPathComponent:folder] error:nil])
+            if ([f hasSuffix:@"-client.jar"]) return NO;
+        if ([loader isEqualToString:@"neoforge"] && [fm fileExistsAtPath:[NSString stringWithFormat:@"%@/net/neoforged/minecraft-client-patched/%@", root, version]]) return NO;
+    }
+    if (DXAskVPNOff(^{ DXPlay(); })) return YES;
+    UIAlertController *wait = [UIAlertController alertControllerWithTitle:DXLoaderName(loader) message:DXS(@"dx_loading") preferredStyle:UIAlertControllerStyleAlert];
+    [DXTopVC() presentViewController:wait animated:YES completion:nil];
+    DXBackgroundRun(^{
+        NSError *error = nil;
+        BOOL ok = DXInstallLoader(i, loader, mc, version, &error);
+        DXMainRun(^{
+            [wait dismissViewControllerAnimated:YES completion:^{
+                if (ok) DXPlay();
+                else DXAlert(DXS(@"dx_error"), error.localizedDescription ?: DXS(@"dx_err_network"));
+            }];
+        });
+    });
+    return YES;
+}
+
 void DXRunInstaller(DXInstance *i) {
     if (DXStopWithoutJIT()) return;
     NSString *jar = [i dx:@"installer"];
@@ -215,7 +277,9 @@ void DXRunInstaller(DXInstance *i) {
     // Установщику нужен launcher_profiles.json в папке игры.
     NSString *profiles = [NSString stringWithFormat:@"%s/launcher_profiles.json", getenv("GAME_DIR")];
     if (![fm fileExistsAtPath:profiles]) DXWriteJSON(@{@"profiles": @{}}, profiles);
-    DXConfirm(DXS(@"dx_run_installer"), DXS(@"dx_new_installer", DXLoaderName([i dx:@"installerLoader"])), DXS(@"dx_ok"), ^{
+    NSString *text = DXS(@"dx_new_installer", DXLoaderName([i dx:@"installerLoader"]));
+    if ([fm fileExistsAtPath:DXVersionJsonPath(i.versionId)]) text = [NSString stringWithFormat:@"%@\n\n%@", DXS(@"dx_installer_unfinished"), text];
+    DXConfirm(DXS(@"dx_run_installer"), text, DXS(@"dx_ok"), ^{
         [DXNav() enterModInstallerWithPath:path hitEnterAfterWindowShown:YES];
     });
 }
@@ -247,6 +311,7 @@ void DXPlay(void) {
         DXRunInstaller(i);
         return;
     }
+    if (DXRepairLoader(i)) return;
     if (!i.versionId.length) {
         DXAlert(nil, DXS(@"dx_instance_version_none"));
         return;

@@ -145,5 +145,7 @@
 "dx_vpn_on_again": ["VPN ещё не включён", "The VPN is still off"],
 "dx_vpn_on_text": ["Теперь нужен JIT, а StikDebug не включит его без Clash Mi (или LocalDevVPN). Включите его, вернитесь сюда и нажмите «Да».", "Now JIT is needed, and StikDebug cannot enable it without Clash Mi (or LocalDevVPN). Turn it on, come back and tap Yes."],
 "dx_vpn_on_yes": ["Да, включил(а)", "Yes, it is on"],
-"dx_vpn_on_skip": ["Продолжить без него", "Continue without it"]
+"dx_vpn_on_skip": ["Продолжить без него", "Continue without it"],
+"dx_installer_broken": ["Скачанный установщик повреждён. Попробуйте ещё раз.", "The downloaded installer is damaged. Please try again."],
+"dx_installer_unfinished": ["Прошлая установка не закончилась, части файлов не хватает. Нужно запустить установщик ещё раз и дождаться сообщения об успешной установке.", "The previous installation did not finish and some files are missing. Run the installer again and wait for its success message."]
 }

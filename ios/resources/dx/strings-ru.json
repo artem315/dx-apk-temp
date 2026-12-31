@@ -117,6 +117,8 @@
 "dx_features_title": "Экспериментальные функции DX",
 "dx_folder_failed": "Не удалось открыть «Файлы». Папка игры: %1$s",
 "dx_gamedir_note": "В «Файлах»: На iPhone → DX Launcher → instances",
+"dx_installer_broken": "Скачанный установщик повреждён. Попробуйте ещё раз.",
+"dx_installer_unfinished": "Прошлая установка не закончилась, части файлов не хватает. Нужно запустить установщик ещё раз и дождаться сообщения об успешной установке.",
 "dx_instance_args_hint": "Например, -XX:+UseG1GC",
 "dx_instance_args_mode": "Как сочетать с аргументами лаунчера",
 "dx_instance_args_modes_0": "Только аргументы сборки",

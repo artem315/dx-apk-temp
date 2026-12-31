@@ -3,6 +3,7 @@
 #include <os/proc.h>
 #include <sys/sysctl.h>
 
+#import "UnzipKit.h"
 #import "../LauncherPreferences.h"
 #import "../LauncherNavigationController.h"
 #import "../PLProfiles.h"
@@ -583,6 +584,44 @@ NSString *DXExpectedVersionId(NSString *loader, NSString *mc, NSString *version)
     if ([loader isEqualToString:@"forge"]) return [NSString stringWithFormat:@"%@-forge-%@", mc, version];
     if ([version hasPrefix:@"1.20.1-"]) return [NSString stringWithFormat:@"1.20.1-forge-%@", [version substringFromIndex:7]];
     return [@"neoforge-" stringByAppendingString:version];
+}
+
+NSArray<NSString *> *DXInstallerOutputs(NSString *jar) {
+    UZKArchive *zip = [[UZKArchive alloc] initWithPath:jar error:nil];
+    NSData *raw = [zip extractDataFromFile:@"install_profile.json" error:nil];
+    id profile = raw ? [NSJSONSerialization JSONObjectWithData:raw options:0 error:nil] : nil;
+    if (![profile isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *data = DXObj(profile, @"data");
+    NSMutableOrderedSet *out = [NSMutableOrderedSet new];
+    for (NSDictionary *p in DXArr(profile, @"processors")) {
+        if (![p isKindOfClass:NSDictionary.class]) continue;
+        NSArray *sides = DXArr(p, @"sides");
+        if (sides && ![sides containsObject:@"client"]) continue;
+        NSString *args = [DXArr(p, @"args") ?: @[] componentsJoinedByString:@" "];
+        for (NSString *key in data) {
+            // [группа:имя:версия:вариант@расширение]
+            NSString *v = DXStr(DXObj(data, key), @"client");
+            if (![v hasPrefix:@"["] || ![v hasSuffix:@"]"] || ![args containsString:[NSString stringWithFormat:@"{%@}", key]]) continue;
+            NSArray *halves = [[v substringWithRange:NSMakeRange(1, v.length - 2)] componentsSeparatedByString:@"@"];
+            NSArray *c = [halves[0] componentsSeparatedByString:@":"];
+            if (c.count < 3) continue;
+            NSString *name = [[c subarrayWithRange:NSMakeRange(1, c.count - 1)] componentsJoinedByString:@"-"];
+            [out addObject:[NSString stringWithFormat:@"%@/%@/%@/%@.%@", [c[0] stringByReplacingOccurrencesOfString:@"." withString:@"/"],
+                c[1], c[2], name, halves.count > 1 ? halves[1] : @"jar"]];
+        }
+    }
+    return out.array;
+}
+
+BOOL DXOutputsReady(NSArray<NSString *> *outputs) {
+    for (NSString *f in outputs) {
+        NSString *path = [NSString stringWithFormat:@"%s/libraries/%@", getenv("GAME_DIR"), f];
+        if (![[fm attributesOfItemAtPath:path error:nil] fileSize]) {
+            NSLog(@"[DX] Loader file is missing: %@", f);
+            return NO;
+        }
+    }
+    return YES;
 }
 
 NSString *DXDownloadInstaller(NSString *loader, NSString *mc, NSString *version, NSError **error) {

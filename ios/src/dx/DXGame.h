@@ -64,6 +64,9 @@ NSString *DXVersionJsonPath(NSString *versionId);
 NSArray<NSString *> *DXLoaderVersions(NSString *loader, NSString *mc, NSError **error);
 NSString *DXInstallMetaLoader(NSString *loader, NSString *mc, NSString *version, NSError **error); // Fabric, Quilt: id версии
 NSString *DXInstallerUrl(NSString *loader, NSString *mc, NSString *version);
+// Файлы, которые должен создать установщик Forge/NeoForge (пути внутри libraries). nil: файл установщика повреждён.
+NSArray<NSString *> *DXInstallerOutputs(NSString *jar);
+BOOL DXOutputsReady(NSArray<NSString *> *outputs);
 NSString *DXExpectedVersionId(NSString *loader, NSString *mc, NSString *version);
 NSString *DXDownloadInstaller(NSString *loader, NSString *mc, NSString *version, NSError **error);
 
