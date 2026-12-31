@@ -73,7 +73,9 @@ BOOL DXPrepareInstaller(NSString *jar, BOOL network, void (^progress)(NSInteger 
 // Все файлы на месте: установщик работает на Java 17 без окна и без интернета.
 // Java 8 на iOS 27 падает во время установки (Native memory allocation … for Chunk::new).
 extern BOOL DXInstallerOffline;
-void DXInstallerFinished(void);         // сообщает об успехе и ждёт нажатия; не из главного потока
+BOOL DXInstallerFinished(void);         // NO: установщик вышел, но файлов нет. Ждёт нажатия, не из главного потока
+// Скачивает игру целиком (клиент, библиотеки, ресурсы); готовое пропускает. Из фонового потока.
+BOOL DXPrepareGame(NSString *versionId, void (^progress)(NSInteger done, NSInteger total), BOOL (^cancelled)(void), NSError **error);
 BOOL DXOutputsReady(NSArray<NSString *> *outputs);
 NSString *DXExpectedVersionId(NSString *loader, NSString *mc, NSString *version);
 NSString *DXDownloadInstaller(NSString *loader, NSString *mc, NSString *version, NSError **error);

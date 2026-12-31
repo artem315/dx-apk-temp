@@ -337,6 +337,19 @@ index 2d53376..68e6a6c 100644
      BOOL isPortrait = size.height > size.width;
      if (self.preferredDisplayMode == 0 || self.displayMode != UISplitViewControllerDisplayModeSecondaryOnly) {
          if(!getPrefBool(@"general.hidden_sidebar")) {
+diff --git a/Natives/MinecraftResourceDownloadTask.m b/Natives/MinecraftResourceDownloadTask.m
+index ee1f40f..78bd766 100644
+--- a/Natives/MinecraftResourceDownloadTask.m
++++ b/Natives/MinecraftResourceDownloadTask.m
+@@ -20,7 +20,7 @@
+     self = [super init];
+     // TODO: implement background download
+     NSURLSessionConfiguration *configuration = [NSURLSessionConfiguration defaultSessionConfiguration];
+-    configuration.timeoutIntervalForRequest = 86400;
++    configuration.timeoutIntervalForRequest = 120;    // DX: почти всё уже скачал DXPrepareGame, сутки ждать нечего
+     //backgroundSessionConfigurationWithIdentifier:@"net.kdt.pojavlauncher.downloadtask"];
+     self.manager = [[AFURLSessionManager alloc] initWithSessionConfiguration:configuration];
+     self.fileList = [NSMutableArray new];
 diff --git a/Natives/PLPreferences.m b/Natives/PLPreferences.m
 index 9b41761..40badb4 100644
 --- a/Natives/PLPreferences.m
@@ -355,7 +368,7 @@ index 9b41761..40badb4 100644
          }.mutableCopy,
          @"video": @{ // Video & Audio
 diff --git a/Natives/main_hook.m b/Natives/main_hook.m
-index 40491ba..2673f9f 100644
+index 40491ba..8448617 100644
 --- a/Natives/main_hook.m
 +++ b/Natives/main_hook.m
 @@ -1,3 +1,4 @@
@@ -363,11 +376,11 @@ index 40491ba..2673f9f 100644
  #import <Foundation/Foundation.h>
  #import "PLLogOutputView.h"
  #import "SurfaceViewController.h"
-@@ -56,6 +57,7 @@ void hooked___assert_rtn(const char* func, const char* file, int line, const cha
+@@ -55,6 +56,7 @@ void hooked___assert_rtn(const char* func, const char* file, int line, const cha
+ 
  void hooked_exit(int code) {
      NSLog(@"exit(%d) called", code);
++    if (code == 0 && !DXInstallerFinished()) code = 1;
      if (code == 0) {
-+        DXInstallerFinished();
          dispatch_async(dispatch_get_main_queue(), ^{
              [UIApplication.sharedApplication performSelector:@selector(suspend)];
-         });

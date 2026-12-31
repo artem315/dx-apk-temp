@@ -656,6 +656,111 @@ static id DXZipJSON(UZKArchive *zip, NSString *name) {
 
 BOOL DXInstallerOffline;
 
+// Описание версии Minecraft: с диска или с сервера Mojang
+static NSDictionary *DXMinecraftJson(NSString *mc, NSError **error) {
+    NSString *path = DXVersionJsonPath(mc);
+    NSDictionary *game = DXReadJSON(path);
+    if (DXObj(DXObj(game, @"downloads"), @"client")) return game;
+    NSArray *list = DXRemoteVersions();
+    if (!list.count) {
+        id manifest = DXFetchJSON(@"https://piston-meta.mojang.com/mc/game/version_manifest_v2.json", nil, error);
+        list = DXArr(manifest, @"versions");
+        if (!list) return nil;
+    }
+    NSDictionary *entry;
+    for (NSDictionary *v in list) if ([DXStr(v, @"id") isEqualToString:mc]) entry = v;
+    return DXDownload(DXStr(entry, @"url"), path, @"sha1", DXStr(entry, @"sha1"), 0, nil, nil, error) ? DXReadJSON(path) : nil;
+}
+
+// Мелкие файлы игры идут через одно соединение, и каждый повторяется при обрыве.
+static BOOL DXFetchObject(NSString *url, NSString *path, NSString *sha, long long size, BOOL (^cancelled)(void), NSError **error) {
+    if (size > 4 << 20 || !sha.length) return DXDownload(url, path, @"sha1", sha, size, nil, cancelled, error);
+    NSError *last = nil;
+    for (int attempt = 0; attempt < 5; attempt++) {
+        if (cancelled()) {
+            last = DXError(DXS(@"dx_err_cancelled"));
+            break;
+        }
+        if (attempt) [NSThread sleepForTimeInterval:attempt];
+        @autoreleasepool {
+            NSError *e = nil;
+            NSData *data = DXFetch(url, nil, nil, &e);
+            if (data && [DXHashData(data, @"sha1") caseInsensitiveCompare:sha] == NSOrderedSame) {
+                [fm createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+                if ([data writeToFile:path options:NSDataWritingAtomic error:&e]) return YES;
+            } else if (data) {
+                e = DXError([NSString stringWithFormat:@"%@: %@", path.lastPathComponent, DXS(@"dx_err_hash")]);
+            }
+            last = e;
+        }
+    }
+    if (error) *error = last;
+    return NO;
+}
+
+BOOL DXPrepareGame(NSString *versionId, void (^progress)(NSInteger, NSInteger), BOOL (^cancelled)(void), NSError **error) {
+    if ([versionId isEqualToString:@"latest-release"]) versionId = getPrefObject(@"internal.latest_version.release");
+    if ([versionId isEqualToString:@"latest-snapshot"]) versionId = getPrefObject(@"internal.latest_version.snapshot");
+    if (![versionId isKindOfClass:NSString.class] || !versionId.length) return YES;
+    // У сборки с загрузчиком своё описание, а игра описана в родительской версии.
+    NSDictionary *own = DXReadJSON(DXVersionJsonPath(versionId));
+    NSString *parent = DXStr(own, @"inheritsFrom");
+    NSDictionary *game = own && !parent && !DXObj(DXObj(own, @"downloads"), @"client") ? own : DXMinecraftJson(parent ?: versionId, error);
+    if (!game) return NO;
+
+    NSMutableDictionary<NSString *, NSDictionary *> *files = [NSMutableDictionary new];
+    NSString *root = @(getenv("GAME_DIR"));
+    for (NSDictionary *json in own ? @[game, own] : @[game]) {
+        for (NSDictionary *lib in DXArr(json, @"libraries")) {
+            NSDictionary *downloads = DXObj(lib, @"downloads"), *a = DXObj(downloads, @"artifact");
+            NSString *path = DXStr(a, @"path");
+            if (!path.length || !DXStr(a, @"url").length || downloads[@"classifiers"] || [DXStr(lib, @"name") hasPrefix:@"org.lwjgl"]) continue;
+            NSString *target = DXSafePath([root stringByAppendingPathComponent:@"libraries"], path);
+            if (target) files[target] = a;
+        }
+    }
+    // Клиент лежит рядом с описанием той версии, которая запускается.
+    NSDictionary *client = DXObj(DXObj(game, @"downloads"), @"client");
+    NSString *jar = [DXVersionJsonPath(versionId).stringByDeletingPathExtension stringByAppendingString:@".jar"];
+    if (client) {
+        NSString *plain = [DXVersionJsonPath(parent ?: versionId).stringByDeletingPathExtension stringByAppendingString:@".jar"];
+        if (parent && ![fm fileExistsAtPath:jar] && [DXHashFile(plain, @"sha1") caseInsensitiveCompare:DXStr(client, @"sha1") ?: @""] == NSOrderedSame)
+            [fm copyItemAtPath:plain toPath:jar error:nil];
+        files[jar] = client;
+    }
+    // Звуки, языки и остальные ресурсы
+    NSDictionary *index = DXObj(own, @"assetIndex") ?: DXObj(game, @"assetIndex");
+    NSString *indexId = DXStr(index, @"id");
+    if (indexId.length) {
+        NSString *path = [root stringByAppendingFormat:@"/assets/indexes/%@.json", indexId];
+        if (!DXDownload(DXStr(index, @"url"), path, @"sha1", DXStr(index, @"sha1"), 0, nil, cancelled, error)) return NO;
+        NSDictionary *assets = DXReadJSON(path), *objects = DXObj(assets, @"objects");
+        BOOL old = [assets[@"map_to_resources"] boolValue];
+        for (NSString *name in objects) {
+            NSDictionary *o = DXObj(objects, name);
+            NSString *hash = DXStr(o, @"hash");
+            if (hash.length != 40 || [name hasSuffix:@"/minecraft.icns"]) continue;     // значок основа убирает намеренно
+            NSString *object = [NSString stringWithFormat:@"%@/%@", [hash substringToIndex:2], hash];
+            NSString *target = old ? DXSafePath([root stringByAppendingPathComponent:@"resources"], name) : [root stringByAppendingFormat:@"/assets/objects/%@", object];
+            if (target) files[target] = @{@"url": [@"https://resources.download.minecraft.net/" stringByAppendingString:object], @"sha1": hash, @"size": @(DXNum(o, @"size"))};
+        }
+    }
+
+    NSMutableArray<BOOL (^)(NSError **)> *jobs = [NSMutableArray new];
+    for (NSString *path in files) {
+        NSDictionary *f = files[path];
+        NSString *sha = DXStr(f, @"sha1"), *url = DXStr(f, @"url");
+        long long size = DXNum(f, @"size");
+        // Хеши готовых файлов перед запуском сверяет основа, здесь хватает размера.
+        NSDictionary *have = [fm attributesOfItemAtPath:path error:nil];
+        if (have && (size <= 0 || (long long)have.fileSize == size)) continue;
+        [jobs addObject:^BOOL(NSError **e) { return DXFetchObject(url, path, sha, size, cancelled, e); }];
+    }
+    NSLog(@"[DX] Game files of %@: %lu, to download: %lu", versionId, (unsigned long)files.count, (unsigned long)jobs.count);
+    NSInteger total = jobs.count;
+    return !total || DXFetchAll(jobs, ^(NSInteger done) { progress(done, total); }, error);
+}
+
 BOOL DXPrepareInstaller(NSString *jar, BOOL network, void (^progress)(NSInteger, NSInteger), BOOL *offline, BOOL *needsNetwork, NSError **error) {
     *offline = *needsNetwork = NO;
     UZKArchive *zip = [[UZKArchive alloc] initWithPath:jar error:nil];
@@ -664,25 +769,13 @@ BOOL DXPrepareInstaller(NSString *jar, BOOL network, void (^progress)(NSInteger,
     NSDictionary *version = file ? DXZipJSON(zip, [file hasPrefix:@"/"] ? [file substringFromIndex:1] : file) : nil;
     if (!mc.length || !version) return YES;         // установщики до 1.12: качают сами
 
-    // Описание версии Minecraft
     NSString *jsonPath = DXVersionJsonPath(mc);
-    NSDictionary *game = DXReadJSON(jsonPath);
-    if (!DXObj(DXObj(game, @"downloads"), @"client")) {
-        if (!network) {
-            *needsNetwork = YES;
-            return NO;
-        }
-        NSArray *list = DXRemoteVersions();
-        if (!list.count) {
-            id manifest = DXFetchJSON(@"https://piston-meta.mojang.com/mc/game/version_manifest_v2.json", nil, error);
-            list = DXArr(manifest, @"versions");
-            if (!list) return NO;
-        }
-        NSDictionary *entry;
-        for (NSDictionary *v in list) if ([DXStr(v, @"id") isEqualToString:mc]) entry = v;
-        if (!DXDownload(DXStr(entry, @"url"), jsonPath, @"sha1", DXStr(entry, @"sha1"), 0, nil, nil, error)) return NO;
-        game = DXReadJSON(jsonPath);
+    if (!network && !DXObj(DXObj(DXReadJSON(jsonPath), @"downloads"), @"client")) {
+        *needsNetwork = YES;
+        return NO;
     }
+    NSDictionary *game = DXMinecraftJson(mc, error);
+    if (!game) return NO;
 
     NSString *root = [NSString stringWithFormat:@"%s/libraries", getenv("GAME_DIR")];
     NSMutableDictionary<NSString *, NSDictionary *> *files = [NSMutableDictionary new];

@@ -116,6 +116,7 @@
 "dx_features_desc": "These parts of DX Launcher are still experimental. If a game does not start or behaves strangely, turn the part off and launch again.",
 "dx_features_title": "Experimental DX features",
 "dx_folder_failed": "Could not open Files. Game folder: %1$s",
+"dx_game_files": "Downloading Minecraft. The first time it is several hundred megabytes. Keep the launcher open.",
 "dx_gamedir_note": "In Files: On My iPhone → DX Launcher → instances",
 "dx_installer_broken": "The downloaded installer is damaged. Please try again.",
 "dx_installer_close": "Close the launcher",

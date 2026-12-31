@@ -309,15 +309,24 @@ static void DXPrepare(DXInstance *i, NSString *path, BOOL network) {
     });
 }
 
-void DXInstallerFinished(void) {
-    if (!DXInstallerOffline || NSThread.isMainThread) return;
+BOOL DXInstallerFinished(void) {
+    if (!DXInstallerOffline || NSThread.isMainThread) return YES;
     dispatch_semaphore_t closed = dispatch_semaphore_create(0);
+    __block BOOL ready = YES;
     dispatch_async(dispatch_get_main_queue(), ^{
+        NSArray *outputs = [DXInstance.selected dx:@"outputs"];
+        ready = !outputs || DXOutputsReady(outputs);
+        NSLog(@"[DX] Installer finished, all files are ready: %d", ready);
+        if (!ready) {
+            dispatch_semaphore_signal(closed);
+            return;
+        }
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:DXS(@"dx_installer_done") message:DXS(@"dx_installer_done_text") preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:DXS(@"dx_installer_close") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { dispatch_semaphore_signal(closed); }]];
         [DXTopVC() presentViewController:alert animated:YES completion:nil];
     });
     dispatch_semaphore_wait(closed, DISPATCH_TIME_FOREVER);
+    return ready;
 }
 
 void DXRunInstaller(DXInstance *i) {
@@ -341,6 +350,41 @@ void DXRunInstaller(DXInstance *i) {
 }
 
 #pragma mark - Запуск
+
+static void DXStart(void);
+
+// Игру скачивает лаунчер: с повторами после обрыва и с понятной ошибкой.
+static void DXFetchGame(DXInstance *i) {
+    // Как и в основе: скачивать игру можно только с аккаунтом Microsoft или в демо-режиме, иначе сообщение покажет она.
+    NSDictionary *account = BaseAuthenticator.current.authData;
+    if (!account[@"xboxGamertag"] && ![account[@"username"] hasPrefix:@"Demo."]) {
+        DXStart();
+        return;
+    }
+    NSString *text = DXS(@"dx_game_files");
+    __block BOOL stop = NO;
+    UIAlertController *wait = [UIAlertController alertControllerWithTitle:i.name message:text preferredStyle:UIAlertControllerStyleAlert];
+    [wait addAction:[UIAlertAction actionWithTitle:DXS(@"dx_cancel") style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) { stop = YES; }]];
+    [DXTopVC() presentViewController:wait animated:YES completion:nil];
+    UIApplication.sharedApplication.idleTimerDisabled = YES;
+    NSString *version = i.versionId;
+    DXBackgroundRun(^{
+        NSError *error = nil;
+        BOOL ok = DXPrepareGame(version, ^(NSInteger done, NSInteger total) {
+            DXMainRun(^{ wait.message = [NSString stringWithFormat:@"%@\n%ld / %ld", text, (long)done, (long)total]; });
+        }, ^BOOL { return stop; }, &error);
+        NSString *reason = error.localizedDescription ?: DXS(@"dx_err_network");
+        if (!ok) NSLog(@"[DX] Game download: %@", reason);
+        DXMainRun(^{
+            UIApplication.sharedApplication.idleTimerDisabled = NO;
+            if (stop) return;
+            [wait dismissViewControllerAnimated:YES completion:^{
+                if (ok) DXStart();
+                else DXConfirm(DXS(@"dx_error"), DXS(@"dx_installer_files_failed", reason), DXS(@"dx_versions_retry"), ^{ DXPlay(); });
+            }];
+        });
+    });
+}
 
 static void DXStart(void) {
     LauncherNavigationController *nav = DXNav();
@@ -385,7 +429,10 @@ void DXPlay(void) {
         DXShowAccounts(nil, ^{ dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ DXPlay(); }); });
         return;
     }
-    if (![[i dx:@"ready"] isEqual:i.versionId] && DXAskVPNOff(^{ DXPlay(); })) return;
+    if (![[i dx:@"ready"] isEqual:i.versionId]) {
+        if (!DXAskVPNOff(^{ DXPlay(); })) DXFetchGame(i);
+        return;
+    }
     DXStart();
 }
 
@@ -447,6 +494,33 @@ static NSString *DXVersionTitle(DXInstance *i) {
 @property(nonatomic) NSTimer *timer;
 @end
 
+// Самопроверка в симуляторе на GitHub: настоящие файлы Forge и игры. «install» готовит установщик, «game» — всё после него.
+static void DXSelfTest(NSString *step) {
+    NSString *copy = [NSString stringWithFormat:@"%s/dx-test-installer.jar", getenv("AME_HOME")], *mc = @"1.20.1", *number = @"47.4.28";
+    NSError *error = nil;
+    if ([step isEqualToString:@"install"]) {
+        NSString *jar = DXDownloadInstaller(@"forge", mc, number, &error);
+        BOOL offline = NO, needsNetwork = NO, dry = NO;
+        if (jar) {
+            [fm removeItemAtPath:copy error:nil];
+            [fm moveItemAtPath:jar toPath:copy error:&error];
+            dry = DXPrepareInstaller(copy, NO, ^(NSInteger a, NSInteger b) {}, &offline, &needsNetwork, &error);
+        }
+        BOOL asked = !dry && needsNetwork;
+        BOOL ok = jar && DXPrepareInstaller(copy, YES, ^(NSInteger a, NSInteger b) {}, &offline, &needsNetwork, &error);
+        NSLog(@"[DX TEST] install ok=%d offline=%d asked=%d outputs=%lu %@", ok, offline, asked, (unsigned long)DXInstallerOutputs(copy).count, error);
+    } else {
+        NSString *version = DXExpectedVersionId(@"forge", mc, number);
+        BOOL outputs = DXOutputsReady(DXInstallerOutputs(copy));
+        NSDate *start = NSDate.date;
+        BOOL ok = DXPrepareGame(version, ^(NSInteger a, NSInteger b) {}, ^BOOL { return NO; }, &error);
+        int seconds = -start.timeIntervalSinceNow;
+        __block NSInteger again = 0;
+        BOOL second = DXPrepareGame(version, ^(NSInteger a, NSInteger b) { again = b; }, ^BOOL { return NO; }, &error);
+        NSLog(@"[DX TEST] game ok=%d outputs=%d seconds=%d second=%d again=%ld %@", ok, outputs, seconds, second, (long)again, error);
+    }
+}
+
 @implementation DXHomeViewController
 
 - (void)viewDidLoad {
@@ -457,6 +531,7 @@ static NSString *DXVersionTitle(DXInstance *i) {
     [self buildPlayPanel];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(changed) name:DXInstancesChanged object:nil];
     // Проверка экранов в симуляторе: DX_PAGE открывает страницу сразу после запуска.
+    if (getenv("DX_TEST")) DXBackgroundRun(^{ DXSelfTest(@(getenv("DX_TEST"))); });
     const char *page = getenv("DX_PAGE");
     if (page) {
         Class cls = NSClassFromString(@(page));
