@@ -376,15 +376,15 @@ static void DXFixMods(DXInstance *i) {
     });
 }
 
-// Fabric не запускает игру, если версии модов не подходят друг другу: говорим об этом до запуска. YES — показано окно.
+// Fabric и Forge не запускают игру, если версии модов не подходят друг другу: говорим об этом до запуска. YES — показано окно.
 static BOOL DXCheckMods(DXInstance *i) {
     static NSString *checked;       // набор модов без проблем или тот, который решили запустить как есть
-    if (![@[@"fabric", @"quilt"] containsObject:i.loader ?: @""]) return NO;
+    if (!i.loader) return NO;
     NSMutableString *key = [NSMutableString stringWithString:i.modsDir];
     for (NSString *f in [[fm contentsOfDirectoryAtPath:i.modsDir error:nil] sortedArrayUsingSelector:@selector(compare:)])
         [key appendFormat:@"\n%@ %llu", f, [fm attributesOfItemAtPath:[i.modsDir stringByAppendingPathComponent:f] error:nil].fileSize];
     if ([key isEqualToString:checked]) return NO;
-    NSArray *problems = DXModProblems(i.modsDir);
+    NSArray *problems = DXModProblems(i.modsDir, i.loader, i.mcVersion);
     if (!problems.count) {
         checked = key;
         return NO;
@@ -586,10 +586,28 @@ static void DXSelfTest(NSString *step) {
             NSDictionary *file = DXModrinthFile(DXFetchJSON([@"https://api.modrinth.com/v2/version/" stringByAppendingString:v], nil, &compatError));
             DXModrinthDownload(file, [mods stringByAppendingPathComponent:DXStr(file, @"filename") ?: v], &compatError);
         }
-        NSArray *before = DXModProblems(mods);
+        NSArray *before = DXModProblems(mods, @"fabric", @"1.21.11");
         NSString *report = [[[DXModStore alloc] initWithMods:mods dx:[root stringByAppendingPathComponent:@"dx"] mc:@"1.21.11" loader:@"fabric"] fixProblems:nil error:&compatError];
         NSLog(@"[DX TEST] compat wrong=%lu before=%lu after=%lu report=%@ files=%@ %@", (unsigned long)wrong.count, (unsigned long)before.count,
-            (unsigned long)DXModProblems(mods).count, report, [[fm contentsOfDirectoryAtPath:mods error:nil] componentsJoinedByString:@", "], compatError ?: (id)wrong);
+            (unsigned long)DXModProblems(mods, @"fabric", @"1.21.11").count, report, [[fm contentsOfDirectoryAtPath:mods error:nil] componentsJoinedByString:@", "], compatError ?: (id)wrong);
+        // Forge: Embeddium 0.3.31 требует Oculus новее 1.6.15, а Supplementaries — отсутствующий Moonlight.
+        [fm removeItemAtPath:root error:nil];
+        [fm createDirectoryAtPath:mods withIntermediateDirectories:YES attributes:nil error:nil];
+        compatError = nil;
+        NSMutableArray *files = [NSMutableArray new];
+        for (NSString *v in @[@"UTbfe5d1", @"6xfXhsvf"])
+            [files addObject:DXFetchJSON([@"https://api.modrinth.com/v2/version/" stringByAppendingString:v], nil, &compatError) ?: @{}];
+        id newest = DXModrinthVersions(@"supplementaries", @"1.20.1", @"forge", &compatError).firstObject;
+        if (newest) [files addObject:newest];
+        for (id v in files) {
+            NSDictionary *file = DXModrinthFile(v);
+            DXModrinthDownload(file, [mods stringByAppendingPathComponent:DXStr(file, @"filename") ?: @"x"], &compatError);
+        }
+        before = DXModProblems(mods, @"forge", @"1.20.1");
+        for (NSDictionary *p in before) NSLog(@"[DX TEST] forge problem: %@", DXModProblemText(p));
+        report = [[[DXModStore alloc] initWithMods:mods dx:[root stringByAppendingPathComponent:@"dx"] mc:@"1.20.1" loader:@"forge"] fixProblems:nil error:&compatError];
+        NSLog(@"[DX TEST] forge compat before=%lu after=%lu report=%@ files=%@ %@", (unsigned long)before.count,
+            (unsigned long)DXModProblems(mods, @"forge", @"1.20.1").count, report, [[fm contentsOfDirectoryAtPath:mods error:nil] componentsJoinedByString:@", "], compatError);
         NSLog(@"[DX TEST] embeddium ok=%d internet=%d vpn=%d", embeddium, DXInternetWorks(), DXVPNActive());
         NSLog(@"[DX TEST] install ok=%d offline=%d asked=%d outputs=%lu %@", ok, offline, asked, (unsigned long)DXInstallerOutputs(copy).count, error);
     } else {

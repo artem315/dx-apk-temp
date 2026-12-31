@@ -164,14 +164,15 @@ index b2e04cd..0bceabf 100644
  	echo '[Amethyst v$(VERSION)] assets - start'
  	if [ '$(IOS)' = '0' ] && [ '$(DETECTPLAT)' = 'Darwin' ]; then \
 diff --git a/Natives/CMakeLists.txt b/Natives/CMakeLists.txt
-index 08004e6..93d4279 100644
+index 08004e6..b5c7c6e 100644
 --- a/Natives/CMakeLists.txt
 +++ b/Natives/CMakeLists.txt
-@@ -106,6 +106,18 @@ add_executable(AngelAuraAmethyst
+@@ -106,6 +106,19 @@ add_executable(AngelAuraAmethyst
    authenticator/LocalAuthenticator.m
    authenticator/MicrosoftAuthenticator.m
  
 +  dx/DXContent.m
++  dx/DXForgeMods.m
 +  dx/DXGame.m
 +  dx/DXHome.m
 +  dx/DXKit.m
@@ -186,7 +187,7 @@ index 08004e6..93d4279 100644
    ctxbridges/gl_bridge.m
    ctxbridges/osm_bridge.m
   
-@@ -194,8 +206,10 @@ target_link_libraries(AngelAuraAmethyst
+@@ -194,8 +207,10 @@ target_link_libraries(AngelAuraAmethyst
    "-framework CoreGraphics"
    "-framework CoreImage"
    "-framework CoreMotion"

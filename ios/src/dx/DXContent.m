@@ -4,6 +4,7 @@
 #import "DXKit.h"
 #import "DXNet.h"
 #import "DXContent.h"
+#import "DXForgeMods.h"
 #import "DXPages.h"
 
 #define fm NSFileManager.defaultManager
@@ -100,7 +101,7 @@ int DXCurseDownload(NSDictionary *file, NSString *path, NSError **error) {
     return DXDownload(url, path, @"sha1", sha1, DXNum(file, @"fileLength"), nil, nil, error) ? 1 : 0;
 }
 
-#pragma mark - Совместимость модов Fabric
+#pragma mark - Совместимость модов
 
 // Версия как в Fabric: числа через точку, после «-» предварительная, после «+» сборка (не сравнивается).
 static NSArray *DXSemver(NSString *s, NSString **pre, BOOL *wild) {
@@ -209,12 +210,90 @@ static NSArray<NSDictionary *> *DXFabricMods(NSString *dir) {
     return mods;
 }
 
+static BOOL DXForgeLoader(NSString *loader) { return [loader isEqualToString:@"forge"] || [loader isEqualToString:@"neoforge"]; }
+
+// В одном файле Forge может быть несколько модов. NeoForge читает свой файл описания, а при его отсутствии общий.
+static NSArray<NSDictionary *> *DXForgeJar(NSString *path, NSString *loader) {
+    UZKArchive *zip = [[UZKArchive alloc] initWithPath:path error:nil];
+    NSData *toml = [loader isEqualToString:@"neoforge"] ? [zip extractDataFromFile:@"META-INF/neoforge.mods.toml" error:nil] : nil;
+    if (!toml) toml = [zip extractDataFromFile:@"META-INF/mods.toml" error:nil];
+    NSString *text = toml ? [[NSString alloc] initWithData:toml encoding:NSUTF8StringEncoding] : nil;
+    if (!text) return @[];
+    NSData *raw = [zip extractDataFromFile:@"META-INF/MANIFEST.MF" error:nil];
+    NSString *manifest = raw ? [[NSString alloc] initWithData:raw encoding:NSUTF8StringEncoding] : nil, *version = nil;
+    for (NSString *line in [manifest componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+        if ([line hasPrefix:@"Implementation-Version:"])
+            version = [[line substringFromIndex:23] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    }
+    NSMutableArray *out = [NSMutableArray new];
+    for (NSDictionary *m in DXForgeParse(text, version)) {
+        NSMutableDictionary *mod = m.mutableCopy;
+        mod[@"path"] = path;
+        mod[@"ids"] = @[m[@"id"]];
+        mod[@"forge"] = @YES;
+        [out addObject:mod];
+    }
+    return out;
+}
+
+static NSArray<NSDictionary *> *DXJarMods(NSString *path, NSString *loader) {
+    if (DXForgeLoader(loader)) return DXForgeJar(path, loader);
+    NSDictionary *m = DXFabricMod(path);
+    return m ? @[m] : @[];
+}
+
+static NSArray<NSDictionary *> *DXInstalledMods(NSString *dir, NSString *loader, NSString *mc) {
+    if (!DXForgeLoader(loader)) return DXFabricMods(dir);
+    NSMutableArray *mods = [NSMutableArray new];
+    for (NSString *f in [[fm contentsOfDirectoryAtPath:dir error:nil] sortedArrayUsingSelector:@selector(compare:)]) {
+        if (![f.lowercaseString hasSuffix:@".jar"]) continue;
+        @autoreleasepool {
+            [mods addObjectsFromArray:DXForgeJar([dir stringByAppendingPathComponent:f], loader)];
+        }
+    }
+    // Мод для другой версии Minecraft — тоже ошибка запуска. Снапшоты с буквами в имени не сравниваются.
+    if (mc.length && [mc rangeOfString:@"^[0-9]+([.][0-9]+)+$" options:NSRegularExpressionSearch].length)
+        [mods addObject:@{@"id": @"minecraft", @"ids": @[@"minecraft"], @"version": mc, @"name": @"Minecraft", @"depends": @{}, @"breaks": @{}}];
+    return mods;
+}
+
+// Моды внутри других модов (Jar-in-Jar): они уже есть, хотя отдельного файла нет.
+static BOOL DXForgeNested(NSString *dir, NSString *modId, NSString *loader) {
+    static NSMutableDictionary<NSString *, NSSet *> *cache;
+    @synchronized (DXModStore.class) {
+        if (!cache) cache = [NSMutableDictionary new];
+        for (NSString *f in [fm contentsOfDirectoryAtPath:dir error:nil]) {
+            if (![f.lowercaseString hasSuffix:@".jar"]) continue;
+            NSString *path = [dir stringByAppendingPathComponent:f];
+            NSString *key = [NSString stringWithFormat:@"%@ %llu", path, [fm attributesOfItemAtPath:path error:nil].fileSize];
+            if (!cache[key]) @autoreleasepool {
+                NSMutableSet *ids = [NSMutableSet new];
+                UZKArchive *zip = [[UZKArchive alloc] initWithPath:path error:nil];
+                NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:@"dx-nested.jar"];
+                for (NSString *n in [zip listFilenames:nil]) {
+                    if (![n hasPrefix:@"META-INF/jarjar/"] || ![n hasSuffix:@".jar"]) continue;
+                    if (![[zip extractDataFromFile:n error:nil] writeToFile:tmp atomically:NO]) continue;
+                    for (NSDictionary *m in DXForgeJar(tmp, loader)) [ids addObject:m[@"id"]];
+                }
+                [fm removeItemAtPath:tmp error:nil];
+                cache[key] = ids;
+            }
+            if ([cache[key] containsObject:modId]) return YES;
+        }
+    }
+    return NO;
+}
+
 // Моды, без которых другие не запустятся: их лаунчер может поставить сам.
-static NSDictionary *DXMissingMods(void) {
+static NSDictionary *DXMissingMods(BOOL forge) {
+    if (forge) return @{@"geckolib": @"geckolib", @"architectury": @"architectury-api", @"curios": @"curios", @"balm": @"balm",
+        @"cloth_config": @"cloth-config", @"kotlinforforge": @"kotlin-for-forge", @"moonlight": @"moonlight", @"patchouli": @"patchouli",
+        @"creativecore": @"creativecore", @"yungsapi": @"yungs-api", @"sophisticatedcore": @"sophisticated-core", @"terrablender": @"terrablender",
+        @"embeddium": @"embeddium", @"sodium": @"sodium"};
     return @{@"fabric-api": @"fabric-api", @"fabric": @"fabric-api", @"sodium": @"sodium", @"fabric-language-kotlin": @"fabric-language-kotlin"};
 }
 
-static NSArray<NSDictionary *> *DXProblemsIn(NSArray<NSDictionary *> *mods) {
+static NSArray<NSDictionary *> *DXProblemsIn(NSArray<NSDictionary *> *mods, NSString *dir, NSString *loader) {
     NSMutableDictionary<NSString *, NSMutableArray *> *byId = [NSMutableDictionary new];
     for (NSDictionary *m in mods) for (NSString *n in m[@"ids"]) {
         if (!byId[n]) byId[n] = [NSMutableArray new];
@@ -222,16 +301,24 @@ static NSArray<NSDictionary *> *DXProblemsIn(NSArray<NSDictionary *> *mods) {
     }
     NSMutableArray *problems = [NSMutableArray new];
     for (NSDictionary *m in mods) {
-        if (byId[m[@"id"]].count > 1) continue;         // из двух версий мода Fabric сам выбирает подходящую
+        if (byId[m[@"id"]].count > 1) continue;         // из двух версий мода загрузчик сам выбирает одну
+        BOOL forge = m[@"forge"] != nil;
         for (NSString *kind in @[@"depends", @"breaks"]) {
             BOOL breaks = [kind isEqualToString:@"breaks"];
             [m[kind] enumerateKeysAndObjectsUsingBlock:^(NSString *other, id rule, BOOL *stop) {
                 NSArray *found = byId[other];
+                BOOL optional = forge && [rule isKindOfClass:NSDictionary.class];
+                if (optional) rule = rule[@"optional"];
                 if (!found.count) {
-                    if (!breaks && DXMissingMods()[other]) [problems addObject:@{@"owner": m, @"id": other}];
+                    if (!breaks && !optional && DXMissingMods(forge)[other] && !(forge && DXForgeNested(dir, other, loader))) [problems addObject:@{@"owner": m, @"id": other}];
                     return;
                 }
-                for (NSDictionary *t in found) if (t == m || DXVersionFits(t[@"version"], rule) != (breaks ? 1 : 0)) return;
+                for (NSDictionary *t in found) {
+                    if (t == m || (forge ? DXMavenFits(t[@"version"], rule) : DXVersionFits(t[@"version"], rule)) != (breaks ? 1 : 0)) return;
+                    // NeoForge считает 1.21.1 совместимым с 1.21 (так помечены Iris и JEI), поэтому подходит и первая версия ветки.
+                    NSArray *n = !breaks && !t[@"path"] ? [t[@"version"] componentsSeparatedByString:@"."] : nil;
+                    if (n.count > 2 && DXMavenFits([NSString stringWithFormat:@"%@.%@", n[0], n[1]], rule) == 1) return;
+                }
                 [problems addObject:@{@"owner": m, @"target": found[0], @"id": other}];
             }];
         }
@@ -239,7 +326,10 @@ static NSArray<NSDictionary *> *DXProblemsIn(NSArray<NSDictionary *> *mods) {
     return problems;
 }
 
-NSArray<NSDictionary *> *DXModProblems(NSString *modsDir) { return DXProblemsIn(DXFabricMods(modsDir)); }
+NSArray<NSDictionary *> *DXModProblems(NSString *modsDir, NSString *loader, NSString *mc) {
+    if (!DXForgeLoader(loader) && ![@[@"fabric", @"quilt"] containsObject:loader ?: @""]) return @[];
+    return DXProblemsIn(DXInstalledMods(modsDir, loader, mc), modsDir, loader);
+}
 
 NSString *DXModProblemText(NSDictionary *p) {
     NSDictionary *owner = p[@"owner"], *target = p[@"target"];
@@ -361,7 +451,7 @@ NSString *DXModProblemText(NSDictionary *p) {
     for (DXMod *m in [self list:nil]) if (m.project && m.enabled) [installed addObject:m.project];
     NSMutableArray *report = [NSMutableArray new], *warnings = [NSMutableArray new];
     if (![self install:version installed:installed report:report warnings:warnings depth:0 error:error]) return nil;
-    NSArray *problems = [@[@"fabric", @"quilt"] containsObject:self.loader ?: @""] ? DXModProblems(self.mods) : nil;
+    NSArray *problems = DXModProblems(self.mods, self.loader, self.mc);
     for (NSDictionary *p in problems) [warnings addObject:DXModProblemText(p)];
     if (problems.count) [warnings addObject:DXS(@"dx_compat_later")];
     for (NSString *w in warnings) [report addObject:[@"⚠ " stringByAppendingString:w]];
@@ -372,14 +462,15 @@ NSString *DXModProblemText(NSDictionary *p) {
     NSMutableArray *report = [NSMutableArray new];
     NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:@"dx-compat.jar"];
     for (int round = 0; round < 10; round++) {
-        NSArray<NSDictionary *> *mods = DXFabricMods(self.mods), *problems = DXProblemsIn(mods);
+        NSArray<NSDictionary *> *mods = DXInstalledMods(self.mods, self.loader, self.mc), *problems = DXProblemsIn(mods, self.mods, self.loader);
         if (!problems.count) return [report componentsJoinedByString:@"\n"];
         NSDictionary *p = problems[0];
         BOOL fixed = NO;
         // Сначала пробуем сменить мод, на который жалуются, потом тот, который жалуется.
         for (NSDictionary *mod in p[@"target"] ? @[p[@"target"], p[@"owner"]] : @[NSNull.null]) {
             NSDictionary *old = [mod isKindOfClass:NSDictionary.class] ? mod : nil;
-            NSString *project = DXMissingMods()[p[@"id"]], *current = nil;
+            if (old && !old[@"path"]) continue;                         // это сам Minecraft
+            NSString *project = DXMissingMods(DXForgeLoader(self.loader))[p[@"id"]], *current = nil;
             if (old) {
                 NSString *sha1 = DXHashFile(old[@"path"], @"sha1");
                 NSDictionary *known = DXObj(DXPostJSON(DX_MODRINTH @"version_files", nil, @{@"hashes": @[sha1 ?: @""], @"algorithm": @"sha1"}, nil), sha1 ?: @"");
@@ -400,12 +491,14 @@ NSString *DXModProblemText(NSDictionary *p) {
                 if (step) step([NSString stringWithFormat:@"%@ %@", old[@"name"] ?: project, DXStr(v, @"version_number") ?: @""]);
                 [fm removeItemAtPath:tmp error:nil];
                 if (!target || !DXModrinthDownload(file, tmp, error)) continue;
-                NSDictionary *made = DXFabricMod(tmp);
-                if (!made) continue;
+                NSArray<NSDictionary *> *jar = DXJarMods(tmp, self.loader);
+                if (!jar.count) continue;
+                NSDictionary *made = jar[0];
+                for (NSDictionary *m in jar) if ([m[@"id"] isEqualToString:p[@"id"]] || [m[@"id"] isEqualToString:old[@"id"] ?: @""]) made = m;
                 NSMutableArray *next = mods.mutableCopy;
-                if (old) [next removeObject:old];
-                [next addObject:made];
-                if (DXProblemsIn(next).count >= problems.count) continue;
+                if (old) [next filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *m, NSDictionary *b) { return ![m[@"path"] isEqual:old[@"path"]]; }]];
+                [next addObjectsFromArray:jar];
+                if (DXProblemsIn(next, self.mods, self.loader).count >= problems.count) continue;
                 if (old && ![self backup:old[@"path"] move:YES error:error]) return nil;
                 [fm removeItemAtPath:target error:nil];
                 if (![fm moveItemAtPath:tmp toPath:target error:error]) return nil;

@@ -40,7 +40,7 @@ int DXCurseDownload(NSDictionary *file, NSString *path, NSError **error);
 @end
 
 // ---- Совместимость модов Fabric по их fabric.mod.json (depends и breaks)
-NSArray<NSDictionary *> *DXModProblems(NSString *modsDir);
+NSArray<NSDictionary *> *DXModProblems(NSString *modsDir, NSString *loader, NSString *mc);
 NSString *DXModProblemText(NSDictionary *problem);
 int DXVersionFits(NSString *version, id rule);          // 1 — подходит, 0 — нет, -1 — непонятный формат
 
