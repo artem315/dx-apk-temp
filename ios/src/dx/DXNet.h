@@ -4,6 +4,7 @@
 NSError *DXError(NSString *message);
 
 NSData *DXFetch(NSString *url, NSDictionary *headers, NSData *body, NSError **error);
+BOOL DXInternetWorks(void);             // отвечают ли серверы игры; до 6 секунд, из фонового потока
 id DXFetchJSON(NSString *url, NSDictionary *headers, NSError **error);
 id DXPostJSON(NSString *url, NSDictionary *headers, id body, NSError **error);
 

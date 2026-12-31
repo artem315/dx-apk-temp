@@ -162,5 +162,14 @@
 "dx_installer_done": ["Установка завершена", "Installation finished"],
 "dx_installer_done_text": ["Лаунчер сейчас закроется. Откройте его снова и нажмите «Играть».", "The launcher will close now. Open it again and press Play."],
 "dx_installer_close": ["Закрыть лаунчер", "Close the launcher"],
-"dx_game_files": ["Скачиваю Minecraft. В первый раз это несколько сотен мегабайт. Не сворачивайте лаунчер.", "Downloading Minecraft. The first time it is several hundred megabytes. Keep the launcher open."]
+"dx_game_files": ["Скачиваю Minecraft. В первый раз это несколько сотен мегабайт. Не сворачивайте лаунчер.", "Downloading Minecraft. The first time it is several hundred megabytes. Keep the launcher open."],
+"dx_vpn_app": ["Приложение VPN", "VPN app"],
+"dx_vpn_app_desc": ["Лаунчер сам включает его перед JIT и отключает, если с ним не открываются серверы Minecraft. С LocalDevVPN обычно ничего отключать не нужно.", "The launcher turns it on before JIT and turns it off when Minecraft servers cannot be reached through it. With LocalDevVPN there is usually nothing to turn off."],
+"dx_vpn_auto": ["Автоматически", "Automatic"],
+"dx_vpn_manual": ["Переключаю вручную", "I switch it myself"],
+"dx_vpn_auto_on": ["Включаю %1$s", "Turning %1$s on"],
+"dx_vpn_auto_off": ["Отключаю %1$s", "Turning %1$s off"],
+"dx_vpn_auto_back": ["Сейчас откроется Clash Mi. Подождите пару секунд и нажмите «◀ DX Launcher» вверху слева. Дальше лаунчер продолжит сам.", "Clash Mi will open now. Wait a couple of seconds and tap “◀ DX Launcher” at the top left. The launcher will go on by itself."],
+"dx_vpn_auto_wait": ["LocalDevVPN откроется и сам вернёт вас сюда.", "LocalDevVPN will open and bring you back by itself."],
+"dx_vpn_check": ["Проверяю интернет…", "Checking the internet…"]
 }

@@ -55,6 +55,8 @@ BOOL DXVersionsLoading(void);
 // VPN для JIT (Clash Mi, LocalDevVPN, WireGuard) мешает скачивать, но без него StikDebug не включит JIT.
 // YES: показано окно, done придёт после ответа и должен повторить действие. NO: можно продолжать сразу.
 BOOL DXVPNActive(void);
+NSArray<NSString *> *DXVPNAppKeys(void);     // значения general.dx_vpn_app
+NSString *DXVPNAppName(NSString *key);
 BOOL DXAskVPNOff(void (^done)(void));
 BOOL DXAskVPNOn(void (^done)(void));
 void DXDownloadFinished(void);          // файлы выбранной сборки скачаны и проверены

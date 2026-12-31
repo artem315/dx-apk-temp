@@ -73,6 +73,20 @@ static NSString *DXPrefText(NSString *kind, NSString *key) {
         [DXInstance isolateAll];
     }];
 
+    [self section:@"JIT"];
+    c = [self card];
+    [self choice:DXS(@"dx_vpn_app") value:DXVPNAppName(getPrefObject(@"general.dx_vpn_app")) in:c tap:^{
+        NSArray *keys = DXVPNAppKeys();
+        NSMutableArray *names = [NSMutableArray new];
+        for (NSString *k in keys) [names addObject:DXVPNAppName(k)];
+        NSUInteger now = [keys indexOfObject:getPrefObject(@"general.dx_vpn_app") ?: @"auto"];
+        [DXPicker pick:DXS(@"dx_vpn_app") items:names subtitles:nil selected:now == NSNotFound ? 0 : now done:^(NSInteger n) {
+            setPrefObject(@"general.dx_vpn_app", keys[n]);
+            [weak rebuild];
+        }];
+    }];
+    [self dim:DXS(@"dx_vpn_app_desc") in:c];
+
     [self section:DXS(@"dx_set_video")];
     c = [self card];
     [self choice:DXS(@"dx_set_default_renderer") value:DXRendererName(getPrefObject(@"video.renderer") ?: @"auto") in:c tap:^{

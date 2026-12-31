@@ -301,3 +301,29 @@ NSString *DXSafePath(NSString *root, NSString *rel) {
     }
     return [root stringByAppendingPathComponent:rel];
 }
+
+BOOL DXInternetWorks(void) {
+    NSURLSessionConfiguration *c = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    c.timeoutIntervalForRequest = c.timeoutIntervalForResource = 6;
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:c];
+    dispatch_group_t group = dispatch_group_create();
+    NSObject *lock = [NSObject new];
+    __block NSInteger failed = 0;
+    for (NSString *host in @[@"piston-meta.mojang.com", @"libraries.minecraft.net", @"resources.download.minecraft.net", @"maven.minecraftforge.net", @"api.modrinth.com"]) {
+        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"https://%@/", host]]];
+        request.HTTPMethod = @"HEAD";
+        [request setValue:DXUserAgent() forHTTPHeaderField:@"User-Agent"];
+        dispatch_group_enter(group);
+        // Любой ответ сервера годится: важны связь и сертификат.
+        [[session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *e) {
+            if (e) {
+                NSLog(@"[DX] %@: %@", host, e.localizedDescription);
+                @synchronized (lock) { failed++; }
+            }
+            dispatch_group_leave(group);
+        }] resume];
+    }
+    dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+    [session finishTasksAndInvalidate];
+    return failed == 0;
+}

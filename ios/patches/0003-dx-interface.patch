@@ -32,6 +32,19 @@ index 08004e6..93d4279 100644
    "-framework QuartzCore"
    "-framework UIKit"
    "-framework UniformTypeIdentifiers"
+diff --git a/Natives/Info.plist b/Natives/Info.plist
+index 1f4027d..7549ea4 100644
+--- a/Natives/Info.plist
++++ b/Natives/Info.plist
+@@ -113,6 +113,8 @@
+ 	<string>public.app-category.games</string>
+ 	<key>LSApplicationQueriesSchemes</key>
+ 	<array>
++		<string>clashmi</string>
++		<string>localdevvpn</string>
+ 		<string>filza</string>
+ 		<string>santander</string>
+ 		<string>shareddocuments</string>
 diff --git a/Natives/JavaGUIViewController.m b/Natives/JavaGUIViewController.m
 index f4e1195..4727f78 100644
 --- a/Natives/JavaGUIViewController.m
@@ -119,7 +132,7 @@ index f4e1195..4727f78 100644
  
  - (void)showErrorMessage:(NSString *)message {
 diff --git a/Natives/JavaLauncher.m b/Natives/JavaLauncher.m
-index 1d0e06f..50bab5a 100644
+index 1d0e06f..17d5c34 100644
 --- a/Natives/JavaLauncher.m
 +++ b/Natives/JavaLauncher.m
 @@ -14,6 +14,7 @@
@@ -225,11 +238,12 @@ index 1d0e06f..50bab5a 100644
  
      // On iOS 26, use mirror mapped JIT by default
      if (@available(iOS 26.0, *)) {
-@@ -414,6 +400,10 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -414,6 +400,11 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
          margv[++margc] = [launchTarget[@"id"] UTF8String];
      } else {
          margv[++margc] = [launchTarget UTF8String];
 +        if (DXInstallerOffline) {
++            margv[++margc] = "--offline";       // иначе с включённым Clash Mi установщик выходит из-за сертификатов
 +            margv[++margc] = "--installClient";
 +            margv[++margc] = getenv("GAME_DIR");
 +        }
@@ -351,15 +365,16 @@ index ee1f40f..78bd766 100644
      self.manager = [[AFURLSessionManager alloc] initWithSessionConfiguration:configuration];
      self.fileList = [NSMutableArray new];
 diff --git a/Natives/PLPreferences.m b/Natives/PLPreferences.m
-index 9b41761..40badb4 100644
+index 9b41761..cab9f71 100644
 --- a/Natives/PLPreferences.m
 +++ b/Natives/PLPreferences.m
-@@ -16,6 +16,12 @@
+@@ -16,6 +16,13 @@
              @"check_sha": @YES,
              @"cosmetica": @NO,
              @"dx_optimizer": @YES,
 +            @"dx_perf": @YES,
 +            @"dx_isolate": @YES,
++            @"dx_vpn_app": @"auto",
 +            @"dx_packs_url": @"",
 +            @"dx_packs_key": @"",
 +            @"dx_packs_http": @NO,

@@ -321,6 +321,8 @@ BOOL DXInstallerFinished(void) {
             dispatch_semaphore_signal(closed);
             return;
         }
+        // Установщик дописывает в список лишнюю сборку «forge»: сохраняем свой список.
+        [PLProfiles.current save];
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:DXS(@"dx_installer_done") message:DXS(@"dx_installer_done_text") preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:DXS(@"dx_installer_close") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { dispatch_semaphore_signal(closed); }]];
         [DXTopVC() presentViewController:alert animated:YES completion:nil];

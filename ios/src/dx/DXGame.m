@@ -74,12 +74,102 @@ BOOL DXVPNActive(void) {
 }
 
 static BOOL vpnSkip, vpnAgain;
+static BOOL DXAskVPNByHand(BOOL on, void (^done)(void));
+
+NSArray<NSString *> *DXVPNAppKeys(void) { return @[@"auto", @"clashmi", @"localdevvpn", @"manual"]; }
+
+NSString *DXVPNAppName(NSString *key) {
+    return @{@"clashmi": @"Clash Mi", @"localdevvpn": @"LocalDevVPN", @"manual": DXS(@"dx_vpn_manual")}[key ?: @""] ?: DXS(@"dx_vpn_auto");
+}
+
+// Приложение VPN, которым можно управлять по ссылке; nil — всё вручную.
+static NSString *DXVPNApp(void) {
+    NSString *app = getPrefObject(@"general.dx_vpn_app");
+    if ([app isEqualToString:@"manual"]) return nil;
+    if ([app isEqualToString:@"clashmi"] || [app isEqualToString:@"localdevvpn"]) return app;
+    for (NSString *key in @[@"clashmi", @"localdevvpn"])
+        if ([UIApplication.sharedApplication canOpenURL:[NSURL URLWithString:[key stringByAppendingString:@"://"]]]) return key;
+    return nil;
+}
+
+// Открывает Clash Mi или LocalDevVPN с командой и ждёт, пока VPN переключится, а лаунчер снова окажется на экране.
+static void DXSwitchVPN(NSString *app, BOOL on, void (^done)(void)) {
+    BOOL local = [app isEqualToString:@"localdevvpn"];
+    NSString *url = local ? [NSString stringWithFormat:@"localdevvpn://%@?scheme=amethyst", on ? @"enable" : @"disable"]
+        : (on ? @"clashmi://connect" : @"clashmi://disconnect");
+    __block BOOL finished = NO;
+    UIAlertController *wait = [UIAlertController alertControllerWithTitle:DXS(on ? @"dx_vpn_auto_on" : @"dx_vpn_auto_off", DXVPNAppName(app))
+        message:DXS(local ? @"dx_vpn_auto_wait" : @"dx_vpn_auto_back") preferredStyle:UIAlertControllerStyleAlert];
+    void (^finish)(BOOL) = ^(BOOL ok) {
+        if (finished) return;
+        finished = YES;
+        NSLog(@"[DX] %@: %@", url, ok ? @"done" : @"no effect");
+        if (!ok) vpnAgain = YES;            // дальше обычное окно с просьбой
+        [wait dismissViewControllerAnimated:YES completion:done];
+    };
+    [wait addAction:[UIAlertAction actionWithTitle:DXS(@"dx_cancel") style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) { finished = YES; }]];
+    [DXTopVC() presentViewController:wait animated:YES completion:nil];
+    // Полторы секунды, чтобы успеть прочитать, как вернуться.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1.5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (finished) return;
+        [UIApplication.sharedApplication openURL:[NSURL URLWithString:url] options:@{} completionHandler:^(BOOL opened) {
+            if (!opened) finish(NO);
+        }];
+        __block int visible = 0;
+        [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *timer) {
+            if (finished) {
+                [timer invalidate];
+                return;
+            }
+            if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+                visible = 0;
+                return;
+            }
+            visible++;
+            // Секунда после возвращения: сеть и туннель поднимаются не мгновенно.
+            if (visible >= 3 && DXVPNActive() == on) finish(YES);
+            else if (visible > 20) finish(NO);
+            if (finished) [timer invalidate];
+        }];
+    });
+}
 
 static BOOL DXAskVPN(BOOL on, void (^done)(void)) {
     if (DXVPNActive() == on || vpnSkip) {
         vpnSkip = vpnAgain = NO;
         return NO;
     }
+    BOOL attached = !on && JIT26IsLikelyDebuggerKeepAttached();
+    NSString *app = vpnAgain || attached ? nil : DXVPNApp();
+    if (app && on) {
+        DXSwitchVPN(app, on, done);
+        return YES;
+    }
+    if (!on && !vpnAgain) {
+        // LocalDevVPN и правильно настроенный Clash Mi интернету не мешают: тогда отключать нечего.
+        UIAlertController *check = [UIAlertController alertControllerWithTitle:nil message:DXS(@"dx_vpn_check") preferredStyle:UIAlertControllerStyleAlert];
+        [DXTopVC() presentViewController:check animated:YES completion:nil];
+        DXBackgroundRun(^{
+            BOOL works = DXInternetWorks();
+            DXMainRun(^{
+                [check dismissViewControllerAnimated:YES completion:^{
+                    if (works) {
+                        vpnSkip = YES;
+                        done();
+                    } else if (app) {
+                        DXSwitchVPN(app, NO, done);
+                    } else {
+                        DXAskVPNByHand(NO, done);
+                    }
+                }];
+            });
+        });
+        return YES;
+    }
+    return DXAskVPNByHand(on, done);
+}
+
+static BOOL DXAskVPNByHand(BOOL on, void (^done)(void)) {
     NSString *title = DXS(on ? (vpnAgain ? @"dx_vpn_on_again" : @"dx_vpn_on") : (vpnAgain ? @"dx_vpn_off_again" : @"dx_vpn_off"));
     NSString *message = DXS(on ? @"dx_vpn_on_text" : @"dx_vpn_off_text");
     if (!on && JIT26IsLikelyDebuggerKeepAttached()) message = [message stringByAppendingFormat:@"\n\n%@", DXS(@"dx_vpn_off_restart")];
