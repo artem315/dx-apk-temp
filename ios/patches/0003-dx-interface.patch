@@ -1,3 +1,168 @@
+diff --git a/JavaApp/Makefile b/JavaApp/Makefile
+index 95e5cf0..caefb52 100644
+--- a/JavaApp/Makefile
++++ b/JavaApp/Makefile
+@@ -9,7 +9,7 @@ TARGETS := $(shell find $(SOURCEDIR) -mindepth 1 -maxdepth 1 -type d)
+ TARGETS := $(TARGETS:$(SOURCEDIR)/%=$(OUTPUTDIR)/%.jar)
+ 
+ # Add all jars to classpath and allow compiling with private API
+-JCFLAGS := -cp "$(subst $() $(),:,$(wildcard $(SOURCEDIR)/*/):$(wildcard libs/*/*.jar))" -XDignore.symbol.file
++JCFLAGS := -cp "$(subst $() $(),:,$(wildcard $(SOURCEDIR)/*/):$(wildcard libs/*/*.jar))" -XDignore.symbol.file -encoding UTF-8
+ 
+ all: $(TARGETS)
+ 	
+diff --git a/JavaApp/src/launcher/net/kdt/pojavlaunch/Tools.java b/JavaApp/src/launcher/net/kdt/pojavlaunch/Tools.java
+index c1c9b21..209a0b5 100644
+--- a/JavaApp/src/launcher/net/kdt/pojavlaunch/Tools.java
++++ b/JavaApp/src/launcher/net/kdt/pojavlaunch/Tools.java
+@@ -261,6 +261,8 @@ public final class Tools {
+                 //libItem.name.startsWith("net.java.jinput") ||
+                 libItem.name.startsWith("net.java.dev.jna:platform:") ||
+                 libItem.name.startsWith("org.lwjgl") ||
++                // DX: вместо неё заглушка в lwjgl.jar, на iOS нет меню и значка окна macOS
++                libItem.name.startsWith("ca.weblite:java-objc-bridge:") ||
+                 libItem.name.startsWith("tv.twitch")) {
+                     libItem._skip = true;
+                     continue;
+@@ -290,6 +292,20 @@ createLibraryInfo(libItem);
+         }
+     }
+ 
++    /**
++     * DX: iOS 26+ не загружает распакованную из jar библиотеку без подписи, поэтому JNA берёт её из приложения.
++     * До 5.13 включительно Java-часть ждёт протокол 6.x, начиная с 5.14 – 7.x.
++     */
++    private static void setupJna(String version) {
++        if (System.getProperty("jna.boot.library.path") != null) return;
++        String[] v = version.split("[.-]");
++        boolean old = Integer.parseInt(v[0]) < 5 || Integer.parseInt(v[0]) == 5 && Integer.parseInt(v[1]) <= 13;
++        String frameworks = System.getProperty("java.library.path").split(File.pathSeparator)[0];
++        System.setProperty("jna.boot.library.path", frameworks);
++        System.setProperty("jna.boot.library.name", old ? "jnidispatch-6" : "jnidispatch-7");
++        System.out.println("[DX] JNA " + version + ": " + System.mapLibraryName(System.getProperty("jna.boot.library.name")));
++    }
++
+     private static void createLibraryInfo(DependentLibrary library) {
+         if(library.downloads == null || library.downloads.artifact == null)
+             library.downloads = new DependentLibrary.LibraryDownloads(new MinecraftLibraryArtifact());
+@@ -301,6 +317,7 @@ createLibraryInfo(libItem);
+         preProcessLibraries(info.libraries);
+         for (DependentLibrary libItem : info.libraries) {
+             if (libItem._skip) continue;
++            if (libItem.name.startsWith("net.java.dev.jna:jna:")) setupJna(libItem.name.split(":")[2]);
+             String fullPath = Tools.DIR_HOME_LIBRARY + "/" + artifactToPath(libItem);
+             if (!libDir.contains(fullPath)) {
+                 libDir.add(fullPath);
+diff --git a/JavaApp/src/lwjgl/org/lwjgl/glfw/GLFW.java b/JavaApp/src/lwjgl/org/lwjgl/glfw/GLFW.java
+index 859247e..54ba5bd 100644
+--- a/JavaApp/src/lwjgl/org/lwjgl/glfw/GLFW.java
++++ b/JavaApp/src/lwjgl/org/lwjgl/glfw/GLFW.java
+@@ -809,6 +809,25 @@ public class GLFW
+         return GLFW_PLATFORM_X11;
+     }
+ 
++    // DX: функции GLFW 3.4, нужны Minecraft 26.1 и 26.2.
++    public static boolean glfwPlatformSupported(int platform) {
++        return platform == GLFW_PLATFORM_X11;
++    }
++
++    public static String glfwGetMonitorName(@NativeType("GLFWmonitor *") long monitor) {
++        return "Screen";
++    }
++
++    public static GLFWPreeditCallback glfwSetPreeditCallback(@NativeType("GLFWwindow *") long window, @Nullable GLFWPreeditCallbackI cbfun) {
++        return null;
++    }
++
++    public static GLFWIMEStatusCallback glfwSetIMEStatusCallback(@NativeType("GLFWwindow *") long window, @Nullable GLFWIMEStatusCallbackI cbfun) {
++        return null;
++    }
++
++    public static void glfwSetPreeditCursorRectangle(@NativeType("GLFWwindow *") long window, int x, int y, int w, int h) {}
++
+     @NativeType("GLFWwindow *")
+     public static long glfwGetCurrentContext() {
+         long __functionAddress = Functions.GetCurrentContext;
+diff --git a/JavaApp/src/lwjgl/org/lwjgl/glfw/GLFWVulkan.java b/JavaApp/src/lwjgl/org/lwjgl/glfw/GLFWVulkan.java
+index aef9a85..cdc9a76 100644
+--- a/JavaApp/src/lwjgl/org/lwjgl/glfw/GLFWVulkan.java
++++ b/JavaApp/src/lwjgl/org/lwjgl/glfw/GLFWVulkan.java
+@@ -89,7 +89,8 @@ public class GLFWVulkan {
+      */
+     @NativeType("int")
+     public static boolean glfwVulkanSupported() {
+-        return true;
++        // The Vulkan backend of Minecraft 26.2+ needs more than this LWJGL and MoltenVK provide
++        return !Boolean.getBoolean("dx.novulkan");
+     }
+ 
+     // --- [ glfwGetRequiredInstanceExtensions ] ---
+diff --git a/JavaApp/src/patchjna_agent/com/sun/jna/Platform.java b/JavaApp/src/patchjna_agent/com/sun/jna/Platform.java
+index c027da6..5b81926 100644
+--- a/JavaApp/src/patchjna_agent/com/sun/jna/Platform.java
++++ b/JavaApp/src/patchjna_agent/com/sun/jna/Platform.java
+@@ -153,6 +153,9 @@ public final class Platform {
+     public static final boolean isSolaris() {
+         return osType == SOLARIS;
+     }
++    public static final boolean isRISCV() {
++        return false;
++    }
+     public static final boolean isDragonFlyBSD() {
+         return osType == DRAGONFLYBSD;
+     }
+diff --git a/JavaApp/src/patchjna_agent/net/kdt/patchjna/PatchJNAAgent.java b/JavaApp/src/patchjna_agent/net/kdt/patchjna/PatchJNAAgent.java
+index 380438c..eef9618 100644
+--- a/JavaApp/src/patchjna_agent/net/kdt/patchjna/PatchJNAAgent.java
++++ b/JavaApp/src/patchjna_agent/net/kdt/patchjna/PatchJNAAgent.java
+@@ -11,7 +11,7 @@ public class PatchJNAAgent implements ClassFileTransformer {
+     public byte[] transform(ClassLoader loader, String className, Class<?> classBeingRedefined,
+     ProtectionDomain protectionDomain, byte[] classfileBuffer) throws IllegalClassFormatException {
+         byte[] transformeredByteCode = classfileBuffer;
+-        if (className.equals("com/sun/jna/Platform")) {
++        if ("com/sun/jna/Platform".equals(className)) {
+             System.out.println("PatchJNAAgent: Replacing class");
+             try {
+                 InputStream inputStream = PatchJNAAgent.class.getClassLoader().getResourceAsStream("com/sun/jna/Platform.class.patch");
+diff --git a/Makefile b/Makefile
+index b2e04cd..0bceabf 100644
+--- a/Makefile
++++ b/Makefile
+@@ -256,7 +256,7 @@ check:
+ 		$(info $(shell printf "%-20s" "$(v)") = $(value $(v)))) \
+ 	)
+ 
+-native: dep_mg
++native: dep_mg dep_mg2
+ 	echo '[Amethyst v$(VERSION)] native - start'
+ 	mkdir -p $(WORKINGDIR)
+ 	cd $(WORKINGDIR) && cmake \
+@@ -324,6 +324,25 @@ dep_mg:
+ 	cp $(SOURCEDIR)/Natives/external/MobileGlues/src/main/cpp/libraries/ios/libspirv-cross-c-shared.0.dylib $(WORKINGDIR)/libspirv-cross-c-shared.0.dylib
+ 	echo '[Amethyst v$(VERSION)] dep_mg - end'
+ 
++dep_mg2:
++	echo '[Amethyst v$(VERSION)] dep_mg2 - start'
++	mkdir -p $(WORKINGDIR)/mobileglues2
++	cd $(WORKINGDIR)/mobileglues2 && cmake \
++		-DMACOS="1" \
++		-DCMAKE_CROSSCOMPILING=true \
++		-DCMAKE_SYSTEM_NAME=Darwin \
++		-DCMAKE_SYSTEM_PROCESSOR=aarch64 \
++		-DCMAKE_OSX_SYSROOT="$(SDKPATH)" \
++		-DCMAKE_OSX_ARCHITECTURES=arm64 \
++		-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
++		-DCMAKE_C_FLAGS="-arch arm64" \
++		$(SOURCEDIR)/Natives/external/MobileGlues2/MobileGlues-cpp/
++
++	cmake --build $(WORKINGDIR)/mobileglues2 -j$(JOBS) --target mobileglues
++	cp $(WORKINGDIR)/mobileglues2/libmobileglues.dylib $(WORKINGDIR)/libmobileglues2.dylib
++	install_name_tool -id @rpath/libmobileglues2.dylib $(WORKINGDIR)/libmobileglues2.dylib
++	echo '[Amethyst v$(VERSION)] dep_mg2 - end'
++
+ assets:
+ 	echo '[Amethyst v$(VERSION)] assets - start'
+ 	if [ '$(IOS)' = '0' ] && [ '$(DETECTPLAT)' = 'Darwin' ]; then \
 diff --git a/Natives/CMakeLists.txt b/Natives/CMakeLists.txt
 index 08004e6..93d4279 100644
 --- a/Natives/CMakeLists.txt
@@ -132,7 +297,7 @@ index f4e1195..4727f78 100644
  
  - (void)showErrorMessage:(NSString *)message {
 diff --git a/Natives/JavaLauncher.m b/Natives/JavaLauncher.m
-index 1d0e06f..17d5c34 100644
+index 1d0e06f..77ddab2 100644
 --- a/Natives/JavaLauncher.m
 +++ b/Natives/JavaLauncher.m
 @@ -14,6 +14,7 @@
@@ -182,7 +347,7 @@ index 1d0e06f..17d5c34 100644
  int launchJVM(NSString *username, id launchTarget, int width, int height, int minVersion) {
      NSLog(@"[JavaLauncher] Beginning JVM launch");
  
-@@ -173,6 +151,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -173,9 +151,12 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
      }
  
      BOOL launchJar = NO;
@@ -190,7 +355,23 @@ index 1d0e06f..17d5c34 100644
      NSString *gameDir;
      NSString *defaultJRETag;
      NSCAssert(launchTarget, @"Unexpected nil launchTarget");
-@@ -244,6 +223,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
++    // Minecraft 26+ (Java 25): буферные текстуры и OpenGL 4 поверх ES 3.0 умеет только MobileGlues 2
++    BOOL modernGame = minVersion >= 25;
+     if ([launchTarget isKindOfClass:NSDictionary.class]) {
+         // Get preferred Java version from current profile
+         int preferredJavaVersion = [PLProfiles resolveKeyForCurrentProfile:@"javaVersion"].intValue;
+@@ -196,6 +177,10 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+         // Setup RENDERER
+         NSString *renderer = [PLProfiles resolveKeyForCurrentProfile:@"renderer"];
+         NSLog(@"[JavaLauncher] RENDERER is set to %@\n", renderer);
++        if (modernGame && ([renderer isEqualToString:@"auto"] || [renderer isEqualToString:@ RENDERER_NAME_MOBILEGLUES])) {
++            renderer = @ RENDERER_NAME_MOBILEGLUES2;
++            NSLog(@"[DX] Minecraft 26+: MobileGlues 2");
++        }
+         setenv("RENDERER", renderer.UTF8String, 1);
+         // Setup gameDir
+         gameDir = [NSString stringWithFormat:@"%s/instances/%@/%@",
+@@ -244,6 +229,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
      } else {
          allocmem = getPrefInt(@"java.allocated_memory");
      }
@@ -198,7 +379,7 @@ index 1d0e06f..17d5c34 100644
      NSLog(@"[JavaLauncher] Max RAM allocation is set to %d MB", allocmem);
      if (!validateVirtualMemorySpace(allocmem)) {
          UIKit_returnToSplitView();
-@@ -255,8 +235,13 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -255,8 +241,13 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
          return 1;
      }
  
@@ -212,7 +393,7 @@ index 1d0e06f..17d5c34 100644
      
      int margc = -1;
      const char *margv[1000];
-@@ -266,7 +251,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -266,7 +257,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
      if (!launchJar) {
          margv[++margc] = "-Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader";
      }
@@ -221,7 +402,17 @@ index 1d0e06f..17d5c34 100644
      margv[++margc] = [NSString stringWithFormat:@"-Xmx%dM", allocmem].UTF8String;
      margv[++margc] = [NSString stringWithFormat:@"-Djava.library.path=%@/Frameworks", NSBundle.mainBundle.bundlePath].UTF8String;
      margv[++margc] = [NSString stringWithFormat:@"-Duser.dir=%@", gameDir].UTF8String;
-@@ -295,7 +280,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -288,6 +279,9 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+         margv[++margc] = [NSString stringWithFormat:@"-Dorg.lwjgl.opengl.libname=%s", glLibName].UTF8String;
+     }
+ 
++    margv[++margc] = "-Dorg.lwjgl.spvc.libname=libspirv-cross-c-shared.0.dylib";
++    if (modernGame) margv[++margc] = "-Ddx.novulkan=true";
++
+     NSString *librariesPath = [NSString stringWithFormat:@"%@/libs", NSBundle.mainBundle.bundlePath];
+     margv[++margc] = [NSString stringWithFormat:@"-javaagent:%@/patchjna_agent.jar=", librariesPath].UTF8String;
+     if(getPrefBool(@"general.cosmetica")) {
+@@ -295,7 +289,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
      }
  
      if (!launchJar) {
@@ -230,7 +421,7 @@ index 1d0e06f..17d5c34 100644
          if (dxAgent) {
              margv[++margc] = dxAgent.UTF8String;
          }
-@@ -305,6 +290,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -305,6 +299,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
      // Workaround random stack guard allocation crashes
      margv[++margc] = "-XX:+UnlockExperimentalVMOptions";
      margv[++margc] = "-XX:+DisablePrimordialThreadGuardPages";
@@ -238,7 +429,7 @@ index 1d0e06f..17d5c34 100644
  
      // On iOS 26, use mirror mapped JIT by default
      if (@available(iOS 26.0, *)) {
-@@ -414,6 +400,11 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -414,6 +409,11 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
          margv[++margc] = [launchTarget[@"id"] UTF8String];
      } else {
          margv[++margc] = [launchTarget UTF8String];
@@ -384,7 +575,7 @@ index 9b41761..66c1011 100644
          }.mutableCopy,
          @"video": @{ // Video & Audio
 diff --git a/Natives/egl_bridge.m b/Natives/egl_bridge.m
-index 606ccf1..a2fe9a9 100644
+index 606ccf1..de2dd8c 100644
 --- a/Natives/egl_bridge.m
 +++ b/Natives/egl_bridge.m
 @@ -1,4 +1,5 @@
@@ -401,6 +592,42 @@ index 606ccf1..a2fe9a9 100644
      clientAPI = GLFW_OPENGL_API;
      isInputReady = 1;
      isUseStackQueueCall = useStackQueue;
+@@ -60,7 +62,7 @@ int pojavInitOpenGL() {
+         renderer = @ RENDERER_NAME_MOBILEGLUES;
+         setenv("RENDERER", renderer.UTF8String, 1);
+         set_gl_bridge_tbl();
+-    } else if ([renderer isEqualToString:@ RENDERER_NAME_MTL_ANGLE]) {
++    } else if ([renderer isEqualToString:@ RENDERER_NAME_MTL_ANGLE] || [renderer isEqualToString:@ RENDERER_NAME_MOBILEGLUES2]) {
+         set_gl_bridge_tbl();
+     } else if ([renderer hasPrefix:@"libOSMesa"]) {
+         setenv("GALLIUM_DRIVER","zink",1);
+diff --git a/Natives/input_bridge_v3.m b/Natives/input_bridge_v3.m
+index a79ffa8..fcde0c4 100644
+--- a/Natives/input_bridge_v3.m
++++ b/Natives/input_bridge_v3.m
+@@ -503,14 +503,22 @@ char getKeyModifiers(int key, int action) {
+     char mod;
+     switch (key) {
+         case GLFW_KEY_LEFT_SHIFT:
++        case GLFW_KEY_RIGHT_SHIFT:
+             mod = GLFW_MOD_SHIFT;
+             break;
+         case GLFW_KEY_LEFT_CONTROL:
++        case GLFW_KEY_RIGHT_CONTROL:
+             mod = GLFW_MOD_CONTROL;
+             break;
+         case GLFW_KEY_LEFT_ALT:
++        case GLFW_KEY_RIGHT_ALT:
+             mod = GLFW_MOD_ALT;
+             break;
++        // DX: с 1.21.9 игра на «macOS» узнаёт копирование и вставку по этому признаку, а не по самой клавише
++        case GLFW_KEY_LEFT_SUPER:
++        case GLFW_KEY_RIGHT_SUPER:
++            mod = GLFW_MOD_SUPER;
++            break;
+         case GLFW_KEY_CAPS_LOCK:
+             mod = GLFW_MOD_CAPS_LOCK;
+             break;
 diff --git a/Natives/main_hook.m b/Natives/main_hook.m
 index 40491ba..8448617 100644
 --- a/Natives/main_hook.m
@@ -418,3 +645,16 @@ index 40491ba..8448617 100644
      if (code == 0) {
          dispatch_async(dispatch_get_main_queue(), ^{
              [UIApplication.sharedApplication performSelector:@selector(suspend)];
+diff --git a/Natives/utils.h b/Natives/utils.h
+index 431b61e..bb8ebe5 100644
+--- a/Natives/utils.h
++++ b/Natives/utils.h
+@@ -37,6 +37,8 @@
+ #define RENDERER_NAME_GL4ES "libgl4es_114.dylib"
+ #define RENDERER_NAME_MTL_ANGLE "libtinygl4angle.dylib"
+ #define RENDERER_NAME_MOBILEGLUES "libmobileglues.dylib"
++// MobileGlues 2 для Minecraft 26+; в списке рендереров её нет, лаунчер выбирает сам
++#define RENDERER_NAME_MOBILEGLUES2 "libmobileglues2.dylib"
+ #define RENDERER_NAME_VK_ZINK "libOSMesa.8.dylib"
+ 
+ #define SPECIALBTN_KEYBOARD -1

@@ -42,8 +42,9 @@ NSComparisonResult DXCompareVersions(NSString *a, NSString *b) {
 BOOL DXVersionUnsupported(NSString *mc) {
     NSArray<NSString *> *p = [mc componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@".-"]];
     if (p.count < 2) return NO;
+    // Проверены версии до 26.4; следующим может понадобиться то, чего нет в LWJGL лаунчера.
     int major = p[0].intValue, minor = p[1].intValue;
-    return major > 26 ? major < 100 : major == 26 && minor >= 3;
+    return major > 26 ? major < 100 : major == 26 && minor >= 5;
 }
 
 NSString *DXResolveVersion(NSString *versionId) {
@@ -312,6 +313,7 @@ NSString *DXRendererName(NSString *key) {
     if ([key isEqualToString:@ RENDERER_NAME_GL4ES]) return @"GL4ES";
     if ([key isEqualToString:@ RENDERER_NAME_MTL_ANGLE]) return @"ANGLE (Metal)";
     if ([key isEqualToString:@ RENDERER_NAME_MOBILEGLUES]) return @"MobileGlues";
+    if ([key isEqualToString:@ RENDERER_NAME_MOBILEGLUES2]) return @"MobileGlues 2";
     if ([key isEqualToString:@ RENDERER_NAME_VK_ZINK]) return @"Zink (MoltenVK)";
     return key;
 }

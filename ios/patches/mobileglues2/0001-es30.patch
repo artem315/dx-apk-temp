@@ -1,0 +1,1529 @@
+diff --git a/MobileGlues-cpp/CMakeLists.txt b/MobileGlues-cpp/CMakeLists.txt
+index 6a76915..a155792 100644
+--- a/MobileGlues-cpp/CMakeLists.txt
++++ b/MobileGlues-cpp/CMakeLists.txt
+@@ -103,6 +103,7 @@ add_library(${CMAKE_PROJECT_NAME} SHARED
+     bench/multidraw_bench.cpp
+     gl/mg.cpp
+     gl/buffer.cpp
++    gl/texbuffer_emu.cpp
+     gl/getter.cpp
+     gl/enable.cpp
+     gl/restart.cpp
+@@ -165,6 +166,14 @@ if(MACOS)
+         "-framework Foundation"
+         "-framework QuartzCore"
+     )
++    # Only the C entry points leave the library. The inline functions of the
++    # bundled glslang are weak symbols, and dyld would otherwise merge them with
++    # those of another glslang in the process (LWJGL's libshaderc).
++    target_link_options(${CMAKE_PROJECT_NAME} PRIVATE
++        "LINKER:-exported_symbol,_gl*"
++        "LINKER:-exported_symbol,_egl*"
++        "LINKER:-exported_symbol,_mg_*"
++    )
+ elseif(ANDROID)
+     # Android
+     target_link_libraries(${CMAKE_PROJECT_NAME} PUBLIC
+diff --git a/MobileGlues-cpp/gl/buffer.cpp b/MobileGlues-cpp/gl/buffer.cpp
+index d8fd66d..3986739 100644
+--- a/MobileGlues-cpp/gl/buffer.cpp
++++ b/MobileGlues-cpp/gl/buffer.cpp
+@@ -5,6 +5,8 @@
+ // SPDX-License-Identifier: LGPL-2.1-only
+ // End of Source File Header
+ 
++#include "texbuffer_emu.h"
++#include "texture.h"
+ #include "buffer.h"
+ #include "../egl/context.h"
+ #include <mutex>
+@@ -487,6 +489,7 @@ void glDeleteBuffers(GLsizei n, const GLuint* buffers) {
+         if (buffers[i] != 0 && find_bound_buffer(GL_PARAMETER_BUFFER_BINDING) == buffers[i]) {
+             set_bound_buffer_by_target(GL_PARAMETER_BUFFER, 0);
+         }
++        if (hardware->emulate_texture_buffer) tbo_buffer_deleted(buffers[i]);
+         if (find_real_buffer(buffers[i])) {
+             GLuint real_buff = find_real_buffer(buffers[i]);
+             GLES.glDeleteBuffers(1, &real_buff);
+@@ -797,6 +800,11 @@ void glTexBuffer(GLenum target, GLenum internalformat, GLuint buffer) {
+     if (target != GL_TEXTURE_BUFFER) return;
+ 
+     if (!has_buffer(buffer) || buffer == 0) {
++        if (hardware->emulate_texture_buffer) {
++            const TextureObject* tex = mgGetTexObjectByTarget(target);
++            if (tex) tbo_attach_buffer(tex->texture, internalformat, 0, 0, -1);
++            return;
++        }
+         GLES.glTexBuffer(target, internalformat, buffer);
+         CHECK_GL_ERROR
+         return;
+@@ -809,149 +817,8 @@ void glTexBuffer(GLenum target, GLenum internalformat, GLuint buffer) {
+     }
+ 
+     if (hardware->emulate_texture_buffer) {
+-        LOG_D("Emulating glTexBuffer");
+-
+-        // internalformat arrives unvalidated -- a format outside GL 4.6 table 8.16
+-        // is GL_INVALID_ENUM in real GL and this layer raises nothing -- so
+-        // get_internal_format_size answers 0 for it, as its own default case says.
+-        // That 0 used to reach "bufferSize / pixelSize" below: undefined, and on
+-        // arm64 it divides to zero, giving a 0 x 1 texture that the emulated
+-        // texelFetch then indexes modulo zero. Size the texel first and drop the
+-        // call if we cannot, before any binding is disturbed.
+-        GLuint pixelSize = get_internal_format_size(internalformat);
+-        if (pixelSize == 0) {
+-            BU_WARN_ONCE("glTexBuffer: no texel size known for internalformat %s, texture buffer left untouched",
+-                         glEnumToString(internalformat));
+-            mg_set_gl_error(GL_INVALID_ENUM);
+-            return;
+-        }
+-
+-        // The transfer pair this internalformat actually accepts. Hardcoding one
+-        // pair here is what made every format but GL_R8I fail to allocate.
+-        GLenum tb_format = GL_RED_INTEGER, tb_type = GL_BYTE;
+-        if (!get_internal_format_transfer(internalformat, &tb_format, &tb_type)) {
+-            BU_WARN_ONCE("glTexBuffer: no GLES transfer pair for internalformat %s, texture buffer left untouched",
+-                         glEnumToString(internalformat));
+-            mg_set_gl_error(GL_INVALID_ENUM);
+-            return;
+-        }
+-
+-        GLint boundTexture = 0;
+-        GLint prev_pixel_buffer_binding = 0;
+-
+-        GLES.glActiveTexture(GL_TEXTURE0 + 15);
+-
+-        GLES.glGetIntegerv(GL_TEXTURE_BINDING_2D, &boundTexture);
+-        LOG_D("Current GL_TEXTURE_BINDING_BUFFER = %d", boundTexture);
+-        GLES.glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &prev_pixel_buffer_binding);
+-        LOG_D("Previous GL_PIXEL_UNPACK_BUFFER_BINDING = %d", prev_pixel_buffer_binding);
+-
+-        if (!boundTexture) {
+-            LOG_D("No texture bound to GL_TEXTURE_BUFFER, skipping emulation.");
+-            // Unit 15 is only ever borrowed for the emulated buffer texture; every
+-            // other borrower hands it back. Returning from here without doing so
+-            // left the app's next glBindTexture landing on unit 15.
+-            GLES.glActiveTexture(GL_TEXTURE0 + gl_state->current_tex_unit);
+-            return;
+-        }
+-
+-        GLES.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, real_buffer);
+-        LOG_D("Bound GL_PIXEL_UNPACK_BUFFER to buffer %u", real_buffer);
+-
+-        GLint bufferSize;
+-        GLES.glGetBufferParameteriv(GL_PIXEL_UNPACK_BUFFER, GL_BUFFER_SIZE, &bufferSize);
+-        LOG_D("Buffer size = %d bytes", bufferSize);
+-
+-        GLES.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+-
+-        GLES.glBindTexture(GL_TEXTURE_2D, boundTexture);
+-        LOG_D("Binding texture %u to GL_TEXTURE_2D", boundTexture);
+-
+-        const GLuint MAX_WIDTH = 8192;
+-        GLuint numElements = bufferSize / pixelSize;
+-        if (numElements == 0) {
+-            // A buffer too small to hold one texel. The pixelSize == 0 guard above
+-            // exists because a zero-sized texture makes the emulated texelFetch
+-            // index modulo zero; this reaches the same place by the other road,
+-            // through a 0 x 1 glTexImage2D and a u_BufferTexWidth of 0.
+-            BU_WARN_ONCE("glTexBuffer: buffer of %d bytes holds no %u-byte texel, texture buffer left untouched",
+-                         bufferSize, pixelSize);
+-            mg_set_gl_error(GL_INVALID_VALUE);
+-            GLES.glActiveTexture(GL_TEXTURE0 + gl_state->current_tex_unit);
+-            return;
+-        }
+-
+-        GLuint width = numElements;
+-        GLuint height = 1;
+-
+-        if (width > MAX_WIDTH) {
+-            width = MAX_WIDTH;
+-            height = (numElements + MAX_WIDTH - 1) / MAX_WIDTH;
+-        }
+-
+-        GLint prev_alignment, prev_row_length, prev_skip_pixels, prev_skip_rows;
+-        GLES.glGetIntegerv(GL_UNPACK_ALIGNMENT, &prev_alignment);
+-        GLES.glGetIntegerv(GL_UNPACK_ROW_LENGTH, &prev_row_length);
+-        GLES.glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &prev_skip_pixels);
+-        GLES.glGetIntegerv(GL_UNPACK_SKIP_ROWS, &prev_skip_rows);
+-
+-        // why do these 2 params not work
+-        // GLES.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+-        // GLES.glPixelStorei(GL_UNPACK_ROW_LENGTH, 0)
+-        GLES.glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+-        GLES.glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
+-
+-        // TODO: Optimize the glTexImage2D call
+-        GLES.glTexImage2D(GL_TEXTURE_2D, 0, internalformat, width, height, 0, tb_format, tb_type, nullptr);
+-
+-        GLES.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, real_buffer);
+-
+-        for (GLuint row = 0; row < height; ++row) {
+-            // The last row is short whenever the element count is not a multiple
+-            // of the row width. Asking for a full row anyway made the driver read
+-            // past the end of the unpack buffer, which GLES answers with
+-            // GL_INVALID_OPERATION and a no-op -- so the tail of the buffer was
+-            // never uploaded and texelFetch read it back as whatever the
+-            // allocation left there.
+-            const GLuint row_texels = (row + 1 == height) ? (numElements - row * width) : width;
+-            if (row_texels == 0) break;
+-            void* offset = (void*)(static_cast<size_t>(row) * width * pixelSize);
+-            GLES.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, row_texels, 1, tb_format, tb_type, offset);
+-        }
+-
+-        GLES.glPixelStorei(GL_UNPACK_ALIGNMENT, prev_alignment);
+-        GLES.glPixelStorei(GL_UNPACK_ROW_LENGTH, prev_row_length);
+-        GLES.glPixelStorei(GL_UNPACK_SKIP_PIXELS, prev_skip_pixels);
+-        GLES.glPixelStorei(GL_UNPACK_SKIP_ROWS, prev_skip_rows);
+-
+-        auto tex = mgGetTexObjectByTarget(target);
+-        tex->target = ConvertGLEnumToTextureTarget(target);
+-        tex->internal_format = internalformat;
+-        tex->width = width;
+-        tex->height = height;
+-        tex->depth = 1;
+-        tex->swizzle_param[0] = GL_RED;
+-        tex->swizzle_param[1] = GL_GREEN;
+-        tex->swizzle_param[2] = GL_BLUE;
+-        tex->swizzle_param[3] = GL_ALPHA;
+-
+-        LOG_D("Called glTexImage2D with internalformat = 0x%X", internalformat);
+-
+-        GLES.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+-        GLES.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+-        GLES.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+-        GLES.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+-        GLES.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+-        GLES.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+-        LOG_D("Set texture parameters: MIN_FILTER=NEAREST, MAG_FILTER=NEAREST, WRAP_S/T=CLAMP_TO_EDGE");
+-
+-        GLES.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, prev_pixel_buffer_binding);
+-
+-        GLES.glActiveTexture(GL_TEXTURE0 + gl_state->current_tex_unit);
+-
+-        LOG_D("Restored bindings: GL_PIXEL_UNPACK_BUFFER=%d", prev_pixel_buffer_binding);
+-
+-        CHECK_GL_ERROR;
++        const TextureObject* tex = mgGetTexObjectByTarget(target);
++        if (tex) tbo_attach_buffer(tex->texture, internalformat, buffer, 0, -1);
+         return;
+     }
+ 
+@@ -963,6 +830,11 @@ void glTexBufferRange(GLenum target, GLenum internalformat, GLuint buffer, GLint
+     LOG()
+     LOG_D("glTexBufferRange, target = %s, internalformat = %s, buffer = %d, offset = %p, size = %zi",
+           glEnumToString(target), glEnumToString(internalformat), buffer, (void*)offset, size)
++    if (hardware->emulate_texture_buffer) {
++        const TextureObject* tex = mgGetTexObjectByTarget(target);
++        if (tex) tbo_attach_buffer(tex->texture, internalformat, has_buffer(buffer) ? buffer : 0, offset, size);
++        return;
++    }
+     if (!has_buffer(buffer) || buffer == 0) {
+         GLES.glTexBufferRange(target, internalformat, buffer, offset, size);
+         CHECK_GL_ERROR
+@@ -1017,6 +889,7 @@ void glBufferData(GLenum target, GLsizeiptr size, const void* data, GLenum usage
+           glEnumToString(usage))
+     borrowed_target_t t(target);
+     GLES.glBufferData(t.target, size, data, usage);
++    if (hardware->emulate_texture_buffer) tbo_buffer_realloc(find_bound_buffer_by_target(target));
+     set_buffer_data_size(find_bound_buffer_by_target(target), size);
+     CHECK_GL_ERROR
+ }
+@@ -1028,6 +901,16 @@ void glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void
+     LOG_D("glBufferSubData, target = %s, offset = %p, size = %zi", glEnumToString(target), (void*)offset, size)
+     borrowed_target_t t(target);
+     GLES.glBufferSubData(t.target, offset, size, data);
++    if (hardware->emulate_texture_buffer) tbo_buffer_written(find_bound_buffer_by_target(target), offset, size);
++    CHECK_GL_ERROR
++}
++
++void glCopyBufferSubData(GLenum readTarget, GLenum writeTarget, GLintptr readOffset, GLintptr writeOffset,
++                         GLsizeiptr size) {
++    LOG()
++    GLES.glCopyBufferSubData(readTarget, writeTarget, readOffset, writeOffset, size);
++    if (hardware->emulate_texture_buffer) 
++        tbo_buffer_written(find_bound_buffer_by_target(writeTarget), writeOffset, size);
+     CHECK_GL_ERROR
+ }
+ 
+@@ -1044,6 +927,11 @@ void* glMapBuffer(GLenum target, GLenum access) {
+     LOG_D("glMapBuffer, target = %s, access = %s", glEnumToString(target), glEnumToString(access))
+     if (g_gles_caps.GL_OES_mapbuffer) {
+         borrowed_target_t t(target);
++        if (hardware->emulate_texture_buffer && access != GL_READ_ONLY) {
++            GLint whole = 0;
++            GLES.glGetBufferParameteriv(t.target, GL_BUFFER_SIZE, &whole);
++            tbo_buffer_mapped(find_bound_buffer_by_target(target), 0, whole, GL_MAP_WRITE_BIT);
++        }
+         return GLES.glMapBufferOES(t.target, access);
+     }
+     GLint buffer_size;
+@@ -1092,6 +980,8 @@ void* glMapBufferRange(GLenum target, GLintptr offset, GLsizeiptr length, GLbitf
+     if (global_settings.buffer_coherent_as_flush) access &= ~GL_MAP_FLUSH_EXPLICIT_BIT;
+     //    access |= GL_MAP_UNSYNCHRONIZED_BIT;
+     borrowed_target_t t(target);
++    if (hardware->emulate_texture_buffer) 
++        tbo_buffer_mapped(find_bound_buffer_by_target(target), offset, length, access);
+     return GLES.glMapBufferRange(t.target, offset, length, access);
+ }
+ 
+@@ -1099,6 +989,7 @@ GLboolean glUnmapBuffer(GLenum target) {
+     LOG()
+     LOG_D("%s(%s)", __func__, glEnumToString(target));
+     borrowed_target_t t(target);
++    if (hardware->emulate_texture_buffer) tbo_buffer_unmapped(find_bound_buffer_by_target(target));
+     if (g_gles_caps.GL_OES_mapbuffer) return GLES.glUnmapBuffer(t.target);
+ 
+     GLboolean result = GLES.glUnmapBuffer(t.target);
+@@ -1114,6 +1005,7 @@ void glBufferStorage(GLenum target, GLsizeiptr size, const void* data, GLbitfiel
+             flags |= (GL_MAP_WRITE_BIT | GL_MAP_COHERENT_BIT | GL_MAP_PERSISTENT_BIT);
+         borrowed_target_t t(target);
+         GLES.glBufferStorageEXT(t.target, size, data, flags);
++        if (hardware->emulate_texture_buffer) tbo_buffer_realloc(find_bound_buffer_by_target(target));
+         // Allocates storage just as glBufferData does, so it owes the same record.
+         set_buffer_data_size(find_bound_buffer_by_target(target), size);
+     }
+@@ -1125,6 +1017,8 @@ void glFlushMappedBufferRange(GLenum target, GLintptr offset, GLsizeiptr length)
+     if (!global_settings.buffer_coherent_as_flush) {
+         borrowed_target_t t(target);
+         GLES.glFlushMappedBufferRange(t.target, offset, length);
++        if (hardware->emulate_texture_buffer) 
++            tbo_buffer_flushed(find_bound_buffer_by_target(target), offset, length);
+     }
+ }
+ 
+diff --git a/MobileGlues-cpp/gl/drawing.cpp b/MobileGlues-cpp/gl/drawing.cpp
+index d3c9619..06ad026 100644
+--- a/MobileGlues-cpp/gl/drawing.cpp
++++ b/MobileGlues-cpp/gl/drawing.cpp
+@@ -5,6 +5,7 @@
+ // SPDX-License-Identifier: LGPL-2.1-only
+ // End of Source File Header
+ 
++#include "texbuffer_emu.h"
+ #include "drawing.h"
+ #include "restart.h"
+ #include "buffer.h"
+@@ -15,188 +16,26 @@
+ 
+ #define DEBUG 0
+ 
+-GLuint bufSampelerProg;
+-GLuint bufSampelerLoc;
+-std::string bufSampelerName;
+-
+-extern UnorderedMap<GLuint, bool> program_map_is_sampler_buffer_emulated;
+-
+-UnorderedMap<GLuint, SamplerInfo> g_samplerCacheForSamplerBuffer;
+-
+-namespace {
+-
+-// The unit gl/texture.cpp parks the emulated buffer texture on. Kept in step with
+-// MG_TEXTURE_BUFFER_EMULATION_UNIT there and with gl/buffer.cpp's glTexBuffer,
+-// which borrows the same one.
+-const GLint kBufferTextureUnit = 15;
+-
+-// Everything the two program maps have to say about one program, held so the
+-// sampler list is not copied out of the map on every draw.
+-//
+-// It is not a cache of the lookups themselves. Both maps are re-probed on every
+-// call, because both carry this layer's invalidation points and neither can reach
+-// a file-local cache: glCreateProgram clears
+-// program_map_is_sampler_buffer_emulated[program] and erases the sampler entry --
+-// it exists for that, because GL hands the name of a deleted program straight back
+-// out -- and glAttachShader sets the flag. Remembering either answer let a recycled
+-// name keep the previous program's uniform locations, and glUseProgram cannot be
+-// the invalidation point instead: it is filtered when the name repeats, and a
+-// recycled name does repeat.
+-//
+-// What is kept is the copy below, valid only while the sampler entry it came from
+-// is still the entry the map holds for this program. Copied rather than pointed at
+-// across calls because g_samplerCacheForSamplerBuffer is process-wide with no lock,
+-// so a pointer into it would not survive a rehash or an erase performed on another
+-// thread.
+-struct resolved_program_t {
+-    GLuint program = 0;
+-    // The entry the copy below was taken from, and the only thing that says the
+-    // copy still describes this program. A mismatch costs one copy, never a wrong
+-    // answer; the map's entries are inserted by this function alone, always from
+-    // the live program, so a hit at the same address is the entry that was copied.
+-    const SamplerInfo* source = nullptr;
+-    bool emulated = false;
+-    GLint locWidth = -1;
+-    GLint locHeight = -1;
+-    std::vector<GLint> samplers;
+-};
+-
+-// thread_local because gl_state is: two threads with different current contexts
+-// have different current programs and must not share this.
+-thread_local resolved_program_t g_resolved_program;
+-
+-const resolved_program_t& resolve_program(GLuint program) {
+-    // find() rather than operator[]: this used to insert a default-constructed
+-    // entry for every program the application ever drew with, on the draw path,
+-    // and could rehash the map while doing it.
+-    const auto emu = program_map_is_sampler_buffer_emulated.find(program);
+-    if (emu == program_map_is_sampler_buffer_emulated.end() || !emu->second) {
+-        g_resolved_program.program = program;
+-        g_resolved_program.source = nullptr;
+-        g_resolved_program.emulated = false;
+-        g_resolved_program.locWidth = -1;
+-        g_resolved_program.locHeight = -1;
+-        g_resolved_program.samplers.clear();
+-        return g_resolved_program;
+-    }
+-
+-    auto it = g_samplerCacheForSamplerBuffer.find(program);
+-    if (it != g_samplerCacheForSamplerBuffer.end() && g_resolved_program.program == program &&
+-        g_resolved_program.source == &it->second) {
+-        return g_resolved_program;
+-    }
+-
+-    const SamplerInfo* info = nullptr;
+-    if (it != g_samplerCacheForSamplerBuffer.end()) {
+-        info = &it->second;
+-    } else {
+-        // Value-initialised: SamplerInfo has no default member initialisers, and
+-        // the entry is stored even when the program turns out not to carry the
+-        // emulation uniforms. The old code inserted the entry *before* that check
+-        // and returned without filling it in, so every later draw with the same
+-        // program read whatever the allocation happened to hold -- and reprobing
+-        // was skipped anyway because the key was present.
+-        SamplerInfo built{};
+-        built.locWidth = GLES.glGetUniformLocation(program, "u_BufferTexWidth");
+-        built.locHeight = GLES.glGetUniformLocation(program, "u_BufferTexHeight");
+-        if (built.locWidth == -1) {
+-            LOG_W("u_BufferTexWidth uniform not found in program %d", program);
+-        } else {
+-            GLint numUniforms = 0;
+-            GLES.glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &numUniforms);
+-            LOG_D("Program %d has %d active uniforms", program, numUniforms);
+-
+-            for (GLint i = 0; i < numUniforms; ++i) {
+-                const GLsizei bufSize = 256;
+-                GLchar name[bufSize];
+-                GLsizei length = 0;
+-                GLint size = 0;
+-                GLenum type = 0;
+-                GLES.glGetActiveUniform(program, i, bufSize, &length, &size, &type, name);
+-
+-                if (type == GL_SAMPLER_2D || type == GL_INT_SAMPLER_2D) {
+-                    built.samplers.push_back(GLES.glGetUniformLocation(program, name));
+-                }
+-            }
+-        }
+-        info = &(g_samplerCacheForSamplerBuffer[program] = std::move(built));
+-    }
+-
+-    g_resolved_program.program = program;
+-    g_resolved_program.source = info;
+-    g_resolved_program.samplers.clear();
+-
+-    // A program with no u_BufferTexWidth has nothing to receive, which is what the
+-    // early return used to say.
+-    if (info->locWidth == -1) {
+-        g_resolved_program.emulated = false;
+-        g_resolved_program.locWidth = -1;
+-        g_resolved_program.locHeight = -1;
+-        return g_resolved_program;
+-    }
+-
+-    g_resolved_program.emulated = true;
+-    g_resolved_program.locWidth = info->locWidth;
+-    g_resolved_program.locHeight = info->locHeight;
+-    g_resolved_program.samplers = info->samplers;
+-    return g_resolved_program;
++// These two were plain pass-throughs in gl/gl_native.cpp; a shader reading an
++// emulated buffer texture needs it set up here as well.
++void glDrawArrays(GLenum mode, GLint first, GLsizei count) {
++    LOG()
++    prepareForDraw();
++    GLES.glDrawArrays(mode, first, count);
++    CHECK_GL_ERROR
+ }
+ 
+-} // namespace
+-
+-void setupBufferTextureUniforms(GLuint program) {
+-    LOG_D("setupBufferTextureUniforms, program: %d", program);
+-
+-    const resolved_program_t& info = resolve_program(program);
+-    if (!info.emulated || info.samplers.empty()) return;
+-
+-    // The uniform writes stay on the draw path rather than moving to glUseProgram.
+-    // The size uniforms describe whatever texture is parked on the emulation unit
+-    // *now*, and an application is entitled to bind its buffer texture after
+-    // glUseProgram and before the draw -- resolving them at glUseProgram time would
+-    // describe the previous binding. Only the map lookups above are hoisted, and
+-    // those depend on the program alone.
+-    //
+-    // Every sampler in the program reads that one binding, so it is resolved once
+-    // for the whole loop instead of once per sampler, as are the size uniforms.
+-    GLuint texId = 0;
+-    if (!mg_driver_texture_binding_at_unit(kBufferTextureUnit, GL_TEXTURE_2D, &texId)) {
+-        // The tracked driver-side binding is not trustworthy right now (FSR1 leaves
+-        // a texture bound on a unit nothing records), so pay for the round trip.
+-        // Borrowing the unit has to hand it back: gl/buffer.cpp's glTexBuffer and
+-        // gl/texture.cpp's glBindTexture both assume the emulation unit is only
+-        // ever active inside a window that restores it.
+-        const int prev_unit = mg_driver_active_texture_unit();
+-        GLES.glActiveTexture(GL_TEXTURE0 + kBufferTextureUnit);
+-        GLint queried = 0;
+-        GLES.glGetIntegerv(GL_TEXTURE_BINDING_2D, &queried);
+-        GLES.glActiveTexture(GL_TEXTURE0 + prev_unit);
+-        texId = static_cast<GLuint>(queried);
+-    }
+-    if (texId == 0) return;
+-
+-    const TextureObject* texObject = mgGetTexObjectByID(texId);
+-    // mgGetTexObjectByID answers null for a name this layer has no record of. The
+-    // dimensions are the whole point of these uniforms, so there is nothing useful
+-    // to write without it.
+-    if (!texObject) return;
+-
+-    bool wrote_sampler = false;
+-    for (const GLint locSampler : info.samplers) {
+-        if (locSampler < 0) continue;
+-        GLES.glUniform1i(locSampler, kBufferTextureUnit);
+-        wrote_sampler = true;
+-    }
+-    if (!wrote_sampler) return;
+-
+-    GLES.glUniform1i(info.locWidth, texObject->width);
+-    GLES.glUniform1i(info.locHeight, texObject->height);
++void glDrawArraysInstanced(GLenum mode, GLint first, GLsizei count, GLsizei instancecount) {
++    LOG()
++    prepareForDraw();
++    GLES.glDrawArraysInstanced(mode, first, count, instancecount);
++    CHECK_GL_ERROR
+ }
+ 
+ void prepareForDraw() {
+     LOG_D("prepareForDraw...")
+     if (hardware->emulate_texture_buffer) {
+-        setupBufferTextureUniforms(gl_state->current_program);
++        tbo_prepare_draw(gl_state->current_program);
+     }
+ }
+ 
+@@ -237,6 +76,7 @@ void glBindImageTexture(GLuint unit, GLuint texture, GLint level, GLboolean laye
+ void glUniform1i(GLint location, GLint v0) {
+     LOG()
+     LOG_D("glUniform1i, location: %d, v0: %d", location, v0)
++    if (hardware->emulate_texture_buffer && tbo_uniform1i(gl_state->current_program, location, v0)) return;
+     GLES.glUniform1i(location, v0);
+     CHECK_GL_ERROR
+ }
+@@ -313,8 +153,7 @@ void glDrawElementsBaseVertex(GLenum mode, GLsizei count, GLenum type, const voi
+             if (on) GLES.glDisable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
+         }
+     } restart_guard{restart_fixed};
+-    if (hardware->es_version < 320 && !g_gles_caps.GL_EXT_draw_elements_base_vertex &&
+-        !g_gles_caps.GL_OES_draw_elements_base_vertex) {
++    if (!GLES.glDrawElementsBaseVertex) {
+         // TODO: use indirect drawing for GLES 3.1
+         LOG_D("Emulating glDrawElementsBaseVertex")
+         if (basevertex == 0) {
+diff --git a/MobileGlues-cpp/gl/drawing.h b/MobileGlues-cpp/gl/drawing.h
+index 98ae995..ee77b18 100644
+--- a/MobileGlues-cpp/gl/drawing.h
++++ b/MobileGlues-cpp/gl/drawing.h
+@@ -21,17 +21,13 @@
+ #include "../gles/loader.h"
+ #include "mg.h"
+ 
+-struct SamplerInfo {
+-    GLint locWidth;
+-    GLint locHeight;
+-    std::vector<GLint> samplers;
+-};
+-
+ #ifdef __cplusplus
+ extern "C"
+ {
+ #endif
+ 
++    GLAPI GLAPIENTRY void glDrawArrays(GLenum mode, GLint first, GLsizei count);
++    GLAPI GLAPIENTRY void glDrawArraysInstanced(GLenum mode, GLint first, GLsizei count, GLsizei instancecount);
+     GLAPI GLAPIENTRY void glDrawElementsInstanced(GLenum mode, GLsizei count, GLenum type, const void* indices,
+                                                   GLsizei primcount);
+     GLAPI GLAPIENTRY void glDrawElementsBaseVertex(GLenum mode, GLsizei count, GLenum type, const void* indices,
+diff --git a/MobileGlues-cpp/gl/framebuffer.cpp b/MobileGlues-cpp/gl/framebuffer.cpp
+index 320edc1..e7de67a 100644
+--- a/MobileGlues-cpp/gl/framebuffer.cpp
++++ b/MobileGlues-cpp/gl/framebuffer.cpp
+@@ -5,6 +5,7 @@
+ // SPDX-License-Identifier: LGPL-2.1-only
+ // End of Source File Header
+ 
++#include "texture.h"
+ #include "framebuffer.h"
+ #include "../egl/context.h"
+ #include <mutex>
+@@ -254,6 +255,32 @@ void update_attachment(GLenum target, GLenum attachment, const attachment_t& wha
+     if (index < fbo.draw_buffer_map.size()) fbo.draw_buffer_map[index] = 0;
+ }
+ 
++// glFramebufferTexture is ES 3.2. Below that a flat texture is attached through
++// its own target; a layered attachment has no equivalent, so layer 0 is used.
++static void attach_whole_texture(GLenum target, GLenum attachment, GLuint texture, GLint level) {
++    if (hardware->es_version >= 320 || texture == 0) {
++        if (texture == 0) GLES.glFramebufferTexture2D(target, attachment, GL_TEXTURE_2D, 0, 0);
++        else GLES.glFramebufferTexture(target, attachment, texture, level);
++        return;
++    }
++    const TextureObject* object = mgGetTexObjectByID(texture);
++    switch (object ? object->target : TextureTarget::TEXTURE_2D) {
++    case TextureTarget::TEXTURE_3D:
++    case TextureTarget::TEXTURE_2D_ARRAY:
++        GLES.glFramebufferTextureLayer(target, attachment, texture, level, 0);
++        break;
++    case TextureTarget::TEXTURE_CUBE_MAP:
++        GLES.glFramebufferTexture2D(target, attachment, GL_TEXTURE_CUBE_MAP_POSITIVE_X, texture, level);
++        break;
++    case TextureTarget::TEXTURE_2D_MULTISAMPLE:
++        GLES.glFramebufferTexture2D(target, attachment, GL_TEXTURE_2D_MULTISAMPLE, texture, level);
++        break;
++    default:
++        GLES.glFramebufferTexture2D(target, attachment, GL_TEXTURE_2D, texture, level);
++    }
++}
++
++
+ // Undo a shuffle: put every attachment glDrawBuffers moved back on its own
+ // attachment point.
+ //
+@@ -281,7 +308,7 @@ void reattach(GLenum target, GLenum attachment, const attachment_t& a) {
+         GLES.glFramebufferTextureLayer(target, attachment, a.texture, a.level, a.layer);
+         break;
+     case attach_kind_t::TextureAll:
+-        GLES.glFramebufferTexture(target, attachment, a.texture, a.level);
++        attach_whole_texture(target, attachment, a.texture, a.level);
+         break;
+     case attach_kind_t::Renderbuffer:
+         GLES.glFramebufferRenderbuffer(target, attachment, a.textarget, a.texture);
+@@ -302,7 +329,7 @@ void glFramebufferTexture(GLenum target, GLenum attachment, GLuint texture, GLin
+     // whole texture, whatever its target is, and recording it as a 2D attachment
+     // meant a replay re-attached an array or 3D texture as if it were flat.
+     update_attachment(target, attachment, {attach_kind_t::TextureAll, 0, texture, level, 0});
+-    GLES.glFramebufferTexture(target, attachment, texture, level);
++    attach_whole_texture(target, attachment, texture, level);
+ }
+ // Wrapped rather than passed straight through, so the record knows about them.
+ // While these bypassed the table, the record for an attachment they wrote stayed
+diff --git a/MobileGlues-cpp/gl/getter.cpp b/MobileGlues-cpp/gl/getter.cpp
+index b58e3dd..14c5bb2 100644
+--- a/MobileGlues-cpp/gl/getter.cpp
++++ b/MobileGlues-cpp/gl/getter.cpp
+@@ -5,6 +5,7 @@
+ // SPDX-License-Identifier: LGPL-2.1-only
+ // End of Source File Header
+ 
++#include <algorithm>
+ #include "getter.h"
+ #include "enable.h"
+ #include "../egl/context.h"
+@@ -46,6 +47,17 @@ void glGetIntegerv(GLenum pname, GLint* params) {
+     case GL_NUM_EXTENSIONS + GL_BACKEND_GETTER_MG:
+         GLES.glGetIntegerv(pname - GL_BACKEND_GETTER_MG, params);
+         return;
++    case GL_MAX_TEXTURE_BUFFER_SIZE:
++        if (hardware->emulate_texture_buffer) {
++            // Rows of 2048 texels, see gl/texbuffer_emu.cpp. ES 3.0 guarantees
++            // 2048 rows; the desktop minimum is 65536 texels.
++            GLint side = 2048;
++            GLES.glGetIntegerv(GL_MAX_TEXTURE_SIZE, &side);
++            *params = 2048 * std::min(side, 16384);
++        } else {
++            GLES.glGetIntegerv(pname, params);
++        }
++        break;
+     case GL_CONTEXT_PROFILE_MASK:
+         (*params) = GL_CONTEXT_CORE_PROFILE_BIT;
+         break;
+diff --git a/MobileGlues-cpp/gl/gl_native.cpp b/MobileGlues-cpp/gl/gl_native.cpp
+index 9c0ec31..b72a97c 100644
+--- a/MobileGlues-cpp/gl/gl_native.cpp
++++ b/MobileGlues-cpp/gl/gl_native.cpp
+@@ -55,7 +55,7 @@ NATIVE_FUNCTION_HEAD(void, glDepthRangef, GLfloat n, GLfloat f) NATIVE_FUNCTION_
+ NATIVE_FUNCTION_HEAD(void, glDetachShader, GLuint program, GLuint shader) NATIVE_FUNCTION_END_NO_RETURN(void, glDetachShader, program,shader)
+ // NATIVE_FUNCTION_HEAD(void, glDisable, GLenum cap) NATIVE_FUNCTION_END_NO_RETURN(void, glDisable, cap)   // moved to gl/enable.cpp (virtual enable state table)
+ NATIVE_FUNCTION_HEAD(void, glDisableVertexAttribArray, GLuint index) NATIVE_FUNCTION_END_NO_RETURN(void, glDisableVertexAttribArray, index)
+-NATIVE_FUNCTION_HEAD(void, glDrawArrays, GLenum mode, GLint first, GLsizei count) NATIVE_FUNCTION_END_NO_RETURN(void, glDrawArrays, mode,first,count)
++// NATIVE_FUNCTION_HEAD(void, glDrawArrays, GLenum mode, GLint first, GLsizei count) NATIVE_FUNCTION_END_NO_RETURN(void, glDrawArrays, mode,first,count)   // moved: texture buffer emulation
+ //NATIVE_FUNCTION_HEAD(void, glDrawElements, GLenum mode, GLsizei count, GLenum type, const void *indices) NATIVE_FUNCTION_END_NO_RETURN(void, glDrawElements, mode,count,type,indices)
+ // NATIVE_FUNCTION_HEAD(void, glEnable, GLenum cap) NATIVE_FUNCTION_END_NO_RETURN(void, glEnable, cap)   // moved to gl/enable.cpp (virtual enable state table)
+ NATIVE_FUNCTION_HEAD(void, glEnableVertexAttribArray, GLuint index) NATIVE_FUNCTION_END_NO_RETURN(void, glEnableVertexAttribArray, index)
+@@ -215,14 +215,14 @@ NATIVE_FUNCTION_HEAD(void, glClearBufferiv, GLenum buffer, GLint drawbuffer, con
+ NATIVE_FUNCTION_HEAD(void, glClearBufferuiv, GLenum buffer, GLint drawbuffer, const GLuint *value) NATIVE_FUNCTION_END_NO_RETURN(void, glClearBufferuiv, buffer,drawbuffer,value)
+ NATIVE_FUNCTION_HEAD(void, glClearBufferfv, GLenum buffer, GLint drawbuffer, const GLfloat *value) NATIVE_FUNCTION_END_NO_RETURN(void, glClearBufferfv, buffer,drawbuffer,value)
+ NATIVE_FUNCTION_HEAD(void, glClearBufferfi, GLenum buffer, GLint drawbuffer, GLfloat depth, GLint stencil) NATIVE_FUNCTION_END_NO_RETURN(void, glClearBufferfi, buffer,drawbuffer,depth,stencil)
+-NATIVE_FUNCTION_HEAD(void, glCopyBufferSubData, GLenum readTarget, GLenum writeTarget, GLintptr readOffset, GLintptr writeOffset, GLsizeiptr size) NATIVE_FUNCTION_END_NO_RETURN(void, glCopyBufferSubData, readTarget,writeTarget,readOffset,writeOffset,size)
++// NATIVE_FUNCTION_HEAD(void, glCopyBufferSubData, GLenum readTarget, GLenum writeTarget, GLintptr readOffset, GLintptr writeOffset, GLsizeiptr size) NATIVE_FUNCTION_END_NO_RETURN(void, glCopyBufferSubData, readTarget,writeTarget,readOffset,writeOffset,size)   // moved: texture buffer emulation
+ NATIVE_FUNCTION_HEAD(void, glGetUniformIndices, GLuint program, GLsizei uniformCount, const GLchar *const*uniformNames, GLuint *uniformIndices) NATIVE_FUNCTION_END_NO_RETURN(void, glGetUniformIndices, program,uniformCount,uniformNames,uniformIndices)
+ NATIVE_FUNCTION_HEAD(void, glGetActiveUniformsiv, GLuint program, GLsizei uniformCount, const GLuint *uniformIndices, GLenum pname, GLint *params) NATIVE_FUNCTION_END_NO_RETURN(void, glGetActiveUniformsiv, program,uniformCount,uniformIndices,pname,params)
+ NATIVE_FUNCTION_HEAD(GLuint, glGetUniformBlockIndex, GLuint program, const GLchar *uniformBlockName) NATIVE_FUNCTION_END(GLuint, glGetUniformBlockIndex, program,uniformBlockName)
+ NATIVE_FUNCTION_HEAD(void, glGetActiveUniformBlockiv, GLuint program, GLuint uniformBlockIndex, GLenum pname, GLint *params) NATIVE_FUNCTION_END_NO_RETURN(void, glGetActiveUniformBlockiv, program,uniformBlockIndex,pname,params)
+ NATIVE_FUNCTION_HEAD(void, glGetActiveUniformBlockName, GLuint program, GLuint uniformBlockIndex, GLsizei bufSize, GLsizei *length, GLchar *uniformBlockName) NATIVE_FUNCTION_END_NO_RETURN(void, glGetActiveUniformBlockName, program,uniformBlockIndex,bufSize,length,uniformBlockName)
+ NATIVE_FUNCTION_HEAD(void, glUniformBlockBinding, GLuint program, GLuint uniformBlockIndex, GLuint uniformBlockBinding) NATIVE_FUNCTION_END_NO_RETURN(void, glUniformBlockBinding, program,uniformBlockIndex,uniformBlockBinding)
+-NATIVE_FUNCTION_HEAD(void, glDrawArraysInstanced, GLenum mode, GLint first, GLsizei count, GLsizei instancecount) NATIVE_FUNCTION_END_NO_RETURN(void, glDrawArraysInstanced, mode,first,count,instancecount)
++// NATIVE_FUNCTION_HEAD(void, glDrawArraysInstanced, GLenum mode, GLint first, GLsizei count, GLsizei instancecount) NATIVE_FUNCTION_END_NO_RETURN(void, glDrawArraysInstanced, mode,first,count,instancecount)   // moved: texture buffer emulation
+ // NATIVE_FUNCTION_HEAD(void, glDrawElementsInstanced, GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount) NATIVE_FUNCTION_END_NO_RETURN(void, glDrawElementsInstanced, mode,count,type,indices,instancecount)
+ NATIVE_FUNCTION_HEAD(GLsync, glFenceSync, GLenum condition, GLbitfield flags) NATIVE_FUNCTION_END(GLsync, glFenceSync, condition,flags)
+ NATIVE_FUNCTION_HEAD(GLboolean, glIsSync, GLsync sync) NATIVE_FUNCTION_END(GLboolean, glIsSync, sync)
+diff --git a/MobileGlues-cpp/gl/glsl/glsl_for_es.cpp b/MobileGlues-cpp/gl/glsl/glsl_for_es.cpp
+index 659b5ac..a4b5465 100644
+--- a/MobileGlues-cpp/gl/glsl/glsl_for_es.cpp
++++ b/MobileGlues-cpp/gl/glsl/glsl_for_es.cpp
+@@ -4,6 +4,7 @@
+ //   https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt
+ // SPDX-License-Identifier: LGPL-2.1-only
+ // End of Source File Header
++#include "../texbuffer_emu.h"
+ #include "glsl_for_es.h"
+ 
+ #include <glslang/Public/ShaderLang.h>
+@@ -393,55 +394,6 @@ static size_t find_insertion_point(const std::string& glsl) {
+     return insertion_point;
+ }
+ 
+-void process_sampler_buffer(std::string& source) { // a simplized version, should be rewritten in the future
+-    if (source.find("isamplerBuffer") == std::string::npos) {
+-        return;
+-    }
+-
+-    size_t pos = 0;
+-    while ((pos = source.find("isamplerBuffer", pos)) != std::string::npos) {
+-        source.replace(pos, 14, "isampler2D");
+-        pos += 11;
+-    }
+-
+-    std::regex pattern(R"(texelFetch\s*\(\s*(\w+)\s*,\s*([^)]+?)\s*\))");
+-    source = std::regex_replace(source, pattern,
+-                                "texelFetch($1, ivec2(($2) % u_BufferTexWidth, ($2) / u_BufferTexWidth), 0)");
+-
+-    const char* boundaryProtection = R"(
+-ivec2 bufferCoords(int index) {
+-    int width = u_BufferTexWidth;
+-    int x = index % width;
+-    int y = index / width;
+-    if (y >= u_BufferTexHeight) {
+-        y = u_BufferTexHeight - 1;
+-        x = width - 1;
+-    }
+-    return ivec2(x, y);
+-}
+-)";
+-
+-    source = std::regex_replace(source, std::regex("texelFetch\\((\\w+)\\s*,\\s*ivec2\\(([^)]+)\\)\\s*,\\s*0\\)"),
+-                                "texelFetch($1, bufferCoords($2), 0)");
+-
+-    size_t insertion_point = find_insertion_point(source);
+-    if (insertion_point != std::string::npos) {
+-        source.insert(insertion_point, boundaryProtection);
+-    }
+-
+-    const char* uniformDecl = R"(
+-uniform int u_BufferTexWidth;
+-uniform int u_BufferTexHeight;
+-)";
+-
+-    insertion_point = find_insertion_point(source);
+-    if (insertion_point != std::string::npos) {
+-        insertion_point = source.find('\n', insertion_point);
+-        if (insertion_point != std::string::npos) {
+-            source.insert(insertion_point + 1, uniformDecl);
+-        }
+-    }
+-}
+ 
+ static void inject_textureQueryLod(std::string& glsl) {
+     const std::regex defRegex(R"(vec2\s+mg_textureQueryLod\s*\()", std::regex::ECMAScript);
+@@ -562,11 +514,6 @@ std::string preprocess_glsl(const std::string& glsl, GLenum shaderType) {
+     // MobileGlues macros injection
+     inject_mg_macro_definition(ret);
+ 
+-    if (hardware->emulate_texture_buffer) {
+-        // Sampler buffer processing
+-        process_sampler_buffer(ret);
+-    }
+-
+     return ret;
+ }
+ 
+@@ -772,6 +719,7 @@ std::string GLSLtoGLSLES_2(const char* glsl_code, GLenum glsl_type, uint essl_ve
+     }
+     essl = processOutColorLocations(essl);
+     essl = forceSupporterOutput(essl);
++    if (hardware->emulate_texture_buffer) essl = tbo_rewrite_essl(essl);
+ 
+     LOG_D("Originally GLSL to GLSL ES Complete: \n%s", essl.c_str())
+     return_code = errc;
+diff --git a/MobileGlues-cpp/gl/program.cpp b/MobileGlues-cpp/gl/program.cpp
+index ec931eb..a204824 100644
+--- a/MobileGlues-cpp/gl/program.cpp
++++ b/MobileGlues-cpp/gl/program.cpp
+@@ -5,6 +5,7 @@
+ // SPDX-License-Identifier: LGPL-2.1-only
+ // End of Source File Header
+ 
++#include "texbuffer_emu.h"
+ #include <regex.h>
+ #include "GL/glext.h"
+ #include "GLES3/gl32.h"
+@@ -20,9 +21,7 @@
+ 
+ #define DEBUG 0
+ 
+-extern UnorderedMap<GLuint, bool> shader_map_is_sampler_buffer_emulated;
+ extern UnorderedMap<GLuint, std::vector<uniform_default_t>> shader_uniform_defaults;
+-UnorderedMap<GLuint, bool> program_map_is_sampler_buffer_emulated;
+ 
+ enum class ShouldGenerateFSState : int {
+     Never = 0,
+@@ -298,6 +297,7 @@ void glLinkProgram(GLuint program) {
+     }
+ 
+     GLES.glLinkProgram(program);
++    if (hardware->emulate_texture_buffer) tbo_program_linked(program);
+     apply_uniform_defaults(program);
+ 
+     CHECK_GL_ERROR
+@@ -331,8 +331,7 @@ void glUseProgram(GLuint program) {
+ void glAttachShader(GLuint program, GLuint shader) {
+     LOG()
+     LOG_D("glAttachShader(%u, %u)", program, shader)
+-    if (hardware->emulate_texture_buffer && shader_map_is_sampler_buffer_emulated[shader])
+-        program_map_is_sampler_buffer_emulated[program] = true;
++    if (hardware->emulate_texture_buffer) tbo_shader_attached(program, shader);
+ 
+     GLint type = 0;
+     GLES.glGetShaderiv(shader, GL_SHADER_TYPE, &type);
+@@ -350,18 +349,12 @@ void glAttachShader(GLuint program, GLuint shader) {
+     CHECK_GL_ERROR
+ }
+ 
+-extern UnorderedMap<GLuint, SamplerInfo> g_samplerCacheForSamplerBuffer;
+ 
+ GLuint glCreateProgram() {
+     LOG()
+     LOG_D("glCreateProgram")
+     GLuint program = GLES.glCreateProgram();
+-    if (hardware->emulate_texture_buffer) {
+-        program_map_is_sampler_buffer_emulated[program] = false;
+-        if (g_samplerCacheForSamplerBuffer.find(program) != g_samplerCacheForSamplerBuffer.end()) {
+-            g_samplerCacheForSamplerBuffer.erase(program);
+-        }
+-    }
++    if (hardware->emulate_texture_buffer) tbo_program_created(program);
+     program_map_should_generate_fs[program] = ShouldGenerateFSState::Unknown;
+ 
+     CHECK_GL_ERROR
+diff --git a/MobileGlues-cpp/gl/shader.cpp b/MobileGlues-cpp/gl/shader.cpp
+index 9dfaed3..6fa2e46 100644
+--- a/MobileGlues-cpp/gl/shader.cpp
++++ b/MobileGlues-cpp/gl/shader.cpp
+@@ -11,6 +11,7 @@
+ #include <GL/gl.h>
+ #include "log.h"
+ #include "program.h"
++#include "texbuffer_emu.h"
+ #include "../gles/loader.h"
+ #include "../includes.h"
+ #include "glsl/glsl_for_es.h"
+@@ -21,7 +22,6 @@
+ 
+ struct shader_t shaderInfo;
+ 
+-UnorderedMap<GLuint, bool> shader_map_is_sampler_buffer_emulated;
+ 
+ // The uniform initialisers stripped from each translated shader, applied by
+ // glLinkProgram once a program using the shader links. A shader without any has
+@@ -51,10 +51,6 @@ bool is_direct_shader(const char* glsl) {
+     return es3_ability;
+ }
+ 
+-bool check_if_sampler_buffer_used(std::string str) {
+-    return str.find("samplerBuffer") != std::string::npos;
+-}
+-
+ void glShaderSource(GLuint shader, GLsizei count, const GLchar* const* string, const GLint* length) {
+     LOG()
+     shaderInfo.id = 0;
+@@ -80,8 +76,6 @@ void glShaderSource(GLuint shader, GLsizei count, const GLchar* const* string, c
+         }
+     }
+ 
+-    bool is_sampler_buffer_emulated = hardware->emulate_texture_buffer && check_if_sampler_buffer_used(glsl_src);
+-
+     if (is_direct_shader(glsl_src.c_str())) {
+         LOG_D("[INFO] [Shader] Direct shader source: ")
+         LOG_D("%s", glsl_src.c_str())
+@@ -112,8 +106,7 @@ void glShaderSource(GLuint shader, GLsizei count, const GLchar* const* string, c
+         shaderInfo.converted = essl_src;
+         const char* s[] = {essl_src.c_str()};
+         GLES.glShaderSource(shader, count, s, nullptr);
+-        if (hardware->emulate_texture_buffer)
+-            shader_map_is_sampler_buffer_emulated[shader] = is_sampler_buffer_emulated;
++        if (hardware->emulate_texture_buffer) tbo_shader_source(shader, essl_src);
+     } else
+         LOG_E("Failed to convert glsl.")
+     CHECK_GL_ERROR
+@@ -140,7 +133,7 @@ GLuint glCreateShader(GLenum shaderType) {
+     LOG()
+     LOG_D("glCreateShader(%s)", glEnumToString(shaderType))
+     GLuint shader = GLES.glCreateShader(shaderType);
+-    if (shader != 0 && hardware->emulate_texture_buffer) shader_map_is_sampler_buffer_emulated[shader] = false;
++    if (shader != 0 && hardware->emulate_texture_buffer) tbo_shader_source(shader, "");
+     CHECK_GL_ERROR
+     return shader;
+ }
+\ No newline at end of file
+diff --git a/MobileGlues-cpp/gl/texbuffer_emu.cpp b/MobileGlues-cpp/gl/texbuffer_emu.cpp
+new file mode 100644
+index 0000000..46641a6
+--- /dev/null
++++ b/MobileGlues-cpp/gl/texbuffer_emu.cpp
+@@ -0,0 +1,423 @@
++// MobileGlues - gl/texbuffer_emu.cpp
++// Licensed under the GNU Lesser General Public License v2.1:
++//   https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt
++// SPDX-License-Identifier: LGPL-2.1-only
++// End of Source File Header
++
++#include "texbuffer_emu.h"
++
++#include <algorithm>
++#include <cctype>
++#include <utility>
++#include <vector>
++#include "../gles/loader.h"
++#include "../includes.h"
++#include "buffer.h"
++#include "log.h"
++#include "mg.h"
++#include "texture.h"
++
++#define DEBUG 0
++
++bool get_internal_format_transfer(GLenum internalformat, GLenum* format, GLenum* type);
++size_t get_internal_format_size(GLenum internalformat);
++
++namespace {
++
++// The row length is a constant shared with the shader, so a texel index becomes
++// a coordinate with a mask and a shift. ES 3.0 guarantees only 2048.
++constexpr int kRowShift = 11;
++constexpr GLsizeiptr kRow = GLsizeiptr(1) << kRowShift;
++constexpr size_t kMaxRanges = 128;
++const char kMarker[] = "/*mg_tbo*/";
++
++using range_t = std::pair<GLintptr, GLintptr>;
++
++struct view_t {
++    GLenum format = 0;
++    GLintptr offset = 0;
++    GLsizeiptr wanted = -1; // -1: up to the end of the buffer
++    GLuint texture = 0;
++    GLsizei rows = 0;
++    bool stale = true; // the storage of the buffer was replaced
++    std::vector<range_t> dirty;
++};
++
++struct buffer_t {
++    std::vector<view_t> views;
++};
++
++struct mapping_t {
++    GLintptr offset = 0;
++    GLsizeiptr size = 0;
++    GLbitfield access = 0;
++};
++
++struct attachment_t {
++    GLuint buffer = 0;
++    GLenum format = 0;
++    GLintptr offset = 0;
++    GLsizeiptr size = -1;
++};
++
++struct sampler_t {
++    std::string name;
++    GLint location = -1;
++    GLint unit = 0;
++};
++
++struct program_t {
++    std::vector<sampler_t> samplers;
++    bool resolved = false;
++};
++
++UnorderedMap<GLuint, buffer_t> g_buffers;
++UnorderedMap<GLuint, mapping_t> g_mappings;
++UnorderedMap<GLuint, attachment_t> g_attachments;
++UnorderedMap<GLuint, std::vector<std::string>> g_shaders;
++UnorderedMap<GLuint, program_t> g_programs;
++std::vector<GLuint> g_bound; // what each borrowed unit holds
++GLint g_max_units = 0;
++
++bool is_ident(char c) { return std::isalnum((unsigned char)c) || c == '_'; }
++
++void add_range(std::vector<range_t>& v, GLintptr lo, GLintptr hi) {
++    if (hi <= lo) return;
++    for (auto& r : v) {
++        if (lo <= r.second && hi >= r.first) {
++            r.first = std::min(r.first, lo);
++            r.second = std::max(r.second, hi);
++            return;
++        }
++    }
++    v.emplace_back(lo, hi);
++    if (v.size() > kMaxRanges) {
++        range_t all = v[0];
++        for (auto& r : v) {
++            all.first = std::min(all.first, r.first);
++            all.second = std::max(all.second, r.second);
++        }
++        v.assign(1, all);
++    }
++}
++
++void forget_texture(GLuint texture) {
++    for (GLuint& b : g_bound)
++        if (b == texture) b = 0;
++}
++
++void drop_view(view_t& v) {
++    if (!v.texture) return;
++    GLES.glDeleteTextures(1, &v.texture);
++    forget_texture(v.texture);
++    v.texture = 0;
++}
++
++// Uploads texels [lo, hi) from the bound unpack buffer.
++void upload(const view_t& v, GLsizeiptr texel, GLenum format, GLenum type, GLsizeiptr lo, GLsizeiptr hi) {
++    while (lo < hi) {
++        const GLsizeiptr x = lo & (kRow - 1), y = lo >> kRowShift;
++        GLsizeiptr w = std::min(kRow - x, hi - lo), h = 1;
++        if (x == 0 && w == kRow) h = (hi - lo) >> kRowShift;
++        GLES.glTexSubImage2D(GL_TEXTURE_2D, 0, (GLint)x, (GLint)y, (GLsizei)w, (GLsizei)h, format, type,
++                             (const void*)(v.offset + lo * texel));
++        lo += w * h;
++    }
++}
++
++// Expects the borrowed unit to be active and v.texture bound to it.
++void refresh(GLuint buffer, view_t& v) {
++    if (!v.stale && v.dirty.empty()) return;
++    GLenum format = 0, type = 0;
++    const GLsizeiptr texel = get_internal_format_size(v.format);
++    const GLuint real = find_real_buffer(buffer);
++    if (!texel || !real || !get_internal_format_transfer(v.format, &format, &type)) return;
++
++    GLint unpack = 0, align = 4, row = 0, pixels = 0, rows = 0, bytes = 0;
++    GLES.glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpack);
++    GLES.glGetIntegerv(GL_UNPACK_ALIGNMENT, &align);
++    GLES.glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row);
++    GLES.glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &pixels);
++    GLES.glGetIntegerv(GL_UNPACK_SKIP_ROWS, &rows);
++    GLES.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++    GLES.glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
++    GLES.glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
++    GLES.glPixelStorei(GL_UNPACK_SKIP_ROWS, 0);
++
++    GLES.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, real);
++    GLES.glGetBufferParameteriv(GL_PIXEL_UNPACK_BUFFER, GL_BUFFER_SIZE, &bytes);
++    GLsizeiptr size = std::max<GLsizeiptr>(0, bytes - v.offset);
++    if (v.wanted >= 0) size = std::min(size, v.wanted);
++    const GLsizeiptr texels = size / texel;
++    const GLsizei need = (GLsizei)std::max<GLsizeiptr>(1, (texels + kRow - 1) >> kRowShift);
++
++    if (v.stale) {
++        if (need != v.rows) {
++            GLES.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
++            GLES.glTexImage2D(GL_TEXTURE_2D, 0, (GLint)v.format, (GLsizei)kRow, need, 0, format, type, nullptr);
++            GLES.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, real);
++            v.rows = need;
++        }
++        v.dirty.assign(1, range_t(v.offset, v.offset + size));
++        v.stale = false;
++    }
++    for (const auto& r : v.dirty) {
++        const GLsizeiptr lo = std::max<GLsizeiptr>(0, r.first - v.offset) / texel;
++        const GLsizeiptr hi = std::min(texels, (r.second - v.offset + texel - 1) / texel);
++        upload(v, texel, format, type, lo, hi);
++    }
++    v.dirty.clear();
++
++    GLES.glBindBuffer(GL_PIXEL_UNPACK_BUFFER, (GLuint)unpack);
++    GLES.glPixelStorei(GL_UNPACK_ALIGNMENT, align);
++    GLES.glPixelStorei(GL_UNPACK_ROW_LENGTH, row);
++    GLES.glPixelStorei(GL_UNPACK_SKIP_PIXELS, pixels);
++    GLES.glPixelStorei(GL_UNPACK_SKIP_ROWS, rows);
++}
++
++view_t& find_view(const attachment_t& a) {
++    auto& views = g_buffers[a.buffer].views;
++    for (auto& v : views)
++        if (v.format == a.format && v.offset == a.offset && v.wanted == a.size) return v;
++    view_t v;
++    v.format = a.format;
++    v.offset = a.offset;
++    v.wanted = a.size;
++    views.push_back(std::move(v));
++    return views.back();
++}
++
++void resolve(GLuint program, program_t& p) {
++    for (auto& s : p.samplers)
++        s.location = GLES.glGetUniformLocation(program, s.name.c_str());
++    p.resolved = true;
++}
++
++// Splits the arguments of the call whose '(' is at open; returns the position of
++// the matching ')' or npos.
++size_t call_end(const std::string& s, size_t open, std::vector<size_t>& commas) {
++    int depth = 0;
++    for (size_t i = open; i < s.size(); ++i) {
++        const char c = s[i];
++        if (c == '(' || c == '[') ++depth;
++        else if (c == ')' || c == ']') {
++            if (--depth == 0) return i;
++        } else if (c == ',' && depth == 1) commas.push_back(i);
++    }
++    return std::string::npos;
++}
++
++} // namespace
++
++std::string tbo_rewrite_essl(const std::string& essl) {
++    if (essl.find("samplerBuffer") == std::string::npos) return essl;
++    std::string s = essl;
++
++    for (const char* ext : {"GL_EXT_texture_buffer", "GL_OES_texture_buffer"}) {
++        size_t p;
++        while ((p = s.find(ext)) != std::string::npos) {
++            const size_t a = s.rfind('\n', p) + 1; // npos + 1 == 0
++            size_t b = s.find('\n', p);
++            if (b == std::string::npos) b = s.size() - 1;
++            s.erase(a, b - a + 1);
++        }
++    }
++
++    // Innermost and last calls first, so nested fetches keep their positions.
++    size_t from = std::string::npos;
++    while (true) {
++        const size_t p = s.rfind("texelFetch", from);
++        if (p == std::string::npos) break;
++        const size_t open = p + 10;
++        if (open < s.size() && s[open] == '(' && (p == 0 || !is_ident(s[p - 1]))) {
++            std::vector<size_t> commas;
++            const size_t end = call_end(s, open, commas);
++            if (end != std::string::npos && commas.size() == 1) {
++                s.insert(end, "), 0");
++                s.insert(commas[0] + 1, " mg_tbo_coord(");
++            }
++        }
++        if (p == 0) break;
++        from = p - 1;
++    }
++    from = std::string::npos;
++    while (true) {
++        const size_t p = s.rfind("textureSize", from);
++        if (p == std::string::npos) break;
++        const size_t open = p + 11;
++        if (open < s.size() && s[open] == '(' && (p == 0 || !is_ident(s[p - 1]))) {
++            std::vector<size_t> commas;
++            const size_t end = call_end(s, open, commas);
++            if (end != std::string::npos && commas.empty()) {
++                const std::string arg = s.substr(open + 1, end - open - 1);
++                s.replace(p, end - p + 1, "(textureSize(" + arg + ", 0).x * textureSize(" + arg + ", 0).y)");
++            }
++        }
++        if (p == 0) break;
++        from = p - 1;
++    }
++
++    size_t p = 0;
++    while ((p = s.find("samplerBuffer", p)) != std::string::npos) {
++        s.replace(p, 13, "sampler2D");
++        p += 9;
++        const size_t line = s.rfind('\n', p) + 1;
++        const size_t semi = s.find(';', p), eol = s.find('\n', p);
++        if (semi < eol && s.compare(line, 7, "uniform") == 0) s.insert(semi + 1, kMarker);
++    }
++
++    // After the header SPIRV-Cross writes: #version, extensions and precisions.
++    size_t at = 0;
++    while (at < s.size()) {
++        size_t eol = s.find('\n', at);
++        if (eol == std::string::npos) eol = s.size() - 1;
++        if (eol != at && s[at] != '#' && s.compare(at, 10, "precision ") != 0) break;
++        at = eol + 1;
++    }
++    s.insert(at, "ivec2 mg_tbo_coord(highp int i) { return ivec2(i & " + std::to_string(kRow - 1) + ", i >> " +
++                     std::to_string(kRowShift) + "); }\n");
++    return s;
++}
++
++void tbo_buffer_realloc(GLuint buffer) {
++    auto it = g_buffers.find(buffer);
++    if (it == g_buffers.end()) return;
++    for (auto& v : it->second.views) v.stale = true;
++}
++
++void tbo_buffer_written(GLuint buffer, GLintptr offset, GLsizeiptr size) {
++    auto it = g_buffers.find(buffer);
++    if (it == g_buffers.end()) return;
++    for (auto& v : it->second.views)
++        if (!v.stale) {
++            const GLintptr end = v.wanted < 0 ? offset + size : std::min<GLintptr>(offset + size, v.offset + v.wanted);
++            add_range(v.dirty, std::max(offset, v.offset), end);
++        }
++}
++
++void tbo_buffer_mapped(GLuint buffer, GLintptr offset, GLsizeiptr size, GLbitfield access) {
++    if (buffer && (access & GL_MAP_WRITE_BIT)) g_mappings[buffer] = mapping_t{offset, size, access};
++}
++
++void tbo_buffer_flushed(GLuint buffer, GLintptr offset, GLsizeiptr size) {
++    auto it = g_mappings.find(buffer);
++    if (it != g_mappings.end()) tbo_buffer_written(buffer, it->second.offset + offset, size);
++}
++
++void tbo_buffer_unmapped(GLuint buffer) {
++    auto it = g_mappings.find(buffer);
++    if (it == g_mappings.end()) return;
++    const mapping_t m = it->second;
++    g_mappings.erase(it);
++    if (!(m.access & GL_MAP_FLUSH_EXPLICIT_BIT)) tbo_buffer_written(buffer, m.offset, m.size);
++}
++
++void tbo_buffer_deleted(GLuint buffer) {
++    g_mappings.erase(buffer);
++    auto it = g_buffers.find(buffer);
++    if (it == g_buffers.end()) return;
++    for (auto& v : it->second.views) drop_view(v);
++    g_buffers.erase(it);
++}
++
++void tbo_attach_buffer(GLuint texture, GLenum internalformat, GLuint buffer, GLintptr offset, GLsizeiptr size) {
++    if (!texture) return;
++    if (!buffer) {
++        g_attachments.erase(texture);
++        return;
++    }
++    g_attachments[texture] = attachment_t{buffer, internalformat, offset, size};
++}
++
++void tbo_texture_deleted(GLuint texture) { g_attachments.erase(texture); }
++
++void tbo_shader_source(GLuint shader, const std::string& essl) {
++    std::vector<std::string> names;
++    size_t p = 0;
++    while ((p = essl.find(kMarker, p)) != std::string::npos) {
++        size_t end = p - 1; // the ';'
++        size_t begin = end;
++        while (begin > 0 && is_ident(essl[begin - 1])) --begin;
++        names.push_back(essl.substr(begin, end - begin));
++        p += sizeof(kMarker) - 1;
++    }
++    if (names.empty()) g_shaders.erase(shader);
++    else g_shaders[shader] = std::move(names);
++}
++
++void tbo_shader_attached(GLuint program, GLuint shader) {
++    auto it = g_shaders.find(shader);
++    if (it == g_shaders.end()) return;
++    auto& p = g_programs[program];
++    for (const auto& name : it->second) {
++        const bool known = std::any_of(p.samplers.begin(), p.samplers.end(),
++                                       [&](const sampler_t& s) { return s.name == name; });
++        if (!known) {
++            sampler_t s;
++            s.name = name;
++            p.samplers.push_back(std::move(s));
++        }
++    }
++    p.resolved = false;
++}
++
++void tbo_program_created(GLuint program) { g_programs.erase(program); }
++
++void tbo_program_linked(GLuint program) {
++    auto it = g_programs.find(program);
++    if (it == g_programs.end()) return;
++    it->second.resolved = false;
++    for (auto& s : it->second.samplers) s.unit = 0;
++}
++
++bool tbo_uniform1i(GLuint program, GLint location, GLint value) {
++    if (location < 0) return false;
++    auto it = g_programs.find(program);
++    if (it == g_programs.end()) return false;
++    if (!it->second.resolved) resolve(program, it->second);
++    for (auto& s : it->second.samplers)
++        if (s.location == location) {
++            s.unit = value;
++            return true;
++        }
++    return false;
++}
++
++void tbo_prepare_draw(GLuint program) {
++    auto it = g_programs.find(program);
++    if (it == g_programs.end()) return;
++    if (!it->second.resolved) resolve(program, it->second);
++    if (!g_max_units) {
++        GLES.glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &g_max_units);
++        g_bound.assign((size_t)std::max(g_max_units, 1), 0);
++    }
++
++    bool moved = false;
++    GLint borrowed = g_max_units;
++    for (const auto& s : it->second.samplers) {
++        if (s.location < 0) continue;
++        if (--borrowed < 0) break;
++        const auto a = g_attachments.find(mg_buffer_texture_at_unit(s.unit));
++        if (a == g_attachments.end() || !has_buffer(a->second.buffer)) continue;
++
++        view_t& v = find_view(a->second);
++        const bool fresh = v.texture == 0;
++        if (fresh) GLES.glGenTextures(1, &v.texture);
++        if (fresh || g_bound[borrowed] != v.texture || v.stale || !v.dirty.empty()) {
++            GLES.glActiveTexture(GL_TEXTURE0 + borrowed);
++            moved = true;
++            GLES.glBindTexture(GL_TEXTURE_2D, v.texture);
++            g_bound[borrowed] = v.texture;
++            if (fresh) {
++                GLES.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++                GLES.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++                GLES.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++                GLES.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++                GLES.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
++            }
++            refresh(a->second.buffer, v);
++        }
++        GLES.glUniform1i(s.location, borrowed);
++    }
++    if (moved) GLES.glActiveTexture(GL_TEXTURE0 + mg_driver_active_texture_unit());
++}
+diff --git a/MobileGlues-cpp/gl/texbuffer_emu.h b/MobileGlues-cpp/gl/texbuffer_emu.h
+new file mode 100644
+index 0000000..a990971
+--- /dev/null
++++ b/MobileGlues-cpp/gl/texbuffer_emu.h
+@@ -0,0 +1,42 @@
++// MobileGlues - gl/texbuffer_emu.h
++// Licensed under the GNU Lesser General Public License v2.1:
++//   https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt
++// SPDX-License-Identifier: LGPL-2.1-only
++// End of Source File Header
++//
++// Texture buffers for drivers without them (OpenGL ES 3.0/3.1). Every buffer
++// attached to a buffer texture gets a 2D texture that mirrors its contents; only
++// the ranges written since the last draw are uploaded again. Added by DX Launcher.
++
++#ifndef MOBILEGLUES_TEXBUFFER_EMU_H
++#define MOBILEGLUES_TEXBUFFER_EMU_H
++
++#include <string>
++#include <GL/gl.h>
++
++// Rewrites the ESSL produced by SPIRV-Cross: samplerBuffer -> sampler2D.
++std::string tbo_rewrite_essl(const std::string& essl);
++
++// Buffer names below are this layer's own names, not the driver's.
++void tbo_buffer_realloc(GLuint buffer);
++void tbo_buffer_written(GLuint buffer, GLintptr offset, GLsizeiptr size);
++void tbo_buffer_mapped(GLuint buffer, GLintptr offset, GLsizeiptr size, GLbitfield access);
++void tbo_buffer_flushed(GLuint buffer, GLintptr offset, GLsizeiptr size);
++void tbo_buffer_unmapped(GLuint buffer);
++void tbo_buffer_deleted(GLuint buffer);
++
++// size < 0: the whole buffer.
++void tbo_attach_buffer(GLuint texture, GLenum internalformat, GLuint buffer, GLintptr offset, GLsizeiptr size);
++void tbo_texture_deleted(GLuint texture);
++
++void tbo_shader_source(GLuint shader, const std::string& essl);
++void tbo_shader_attached(GLuint program, GLuint shader);
++void tbo_program_created(GLuint program);
++void tbo_program_linked(GLuint program);
++
++// True when the location is an emulated buffer sampler: the unit is remembered
++// here and must not reach the driver.
++bool tbo_uniform1i(GLuint program, GLint location, GLint value);
++void tbo_prepare_draw(GLuint program);
++
++#endif
+diff --git a/MobileGlues-cpp/gl/texture.cpp b/MobileGlues-cpp/gl/texture.cpp
+index f4dd2f7..3b5552b 100644
+--- a/MobileGlues-cpp/gl/texture.cpp
++++ b/MobileGlues-cpp/gl/texture.cpp
+@@ -5,6 +5,7 @@
+ // SPDX-License-Identifier: LGPL-2.1-only
+ // End of Source File Header
+ 
++#include "texbuffer_emu.h"
+ #include "texture.h"
+ #include "../config/settings.h"
+ #include "../egl/context.h"
+@@ -1531,15 +1532,10 @@ void glBindTexture(GLenum target, GLuint texture) {
+     }
+ 
+     if (!redundant) {
+-        if (emulated_buffer_texture) {
+-            GLES.glActiveTexture(GL_TEXTURE0 + MG_TEXTURE_BUFFER_EMULATION_UNIT);
+-            GLES.glBindTexture(GL_TEXTURE_2D, texture);
+-            GLES.glActiveTexture(GL_TEXTURE0 + gl_state->current_tex_unit);
+-            DriverActiveTextureUnit = (int)gl_state->current_tex_unit;
+-        } else {
++        if (!emulated_buffer_texture) {
+             GLES.glBindTexture(target, texture);
++            set_driver_texture_binding(driver_unit, driver_target, texture);
+         }
+-        set_driver_texture_binding(driver_unit, driver_target, texture);
+     }
+     CHECK_GL_ERROR_NO_INIT
+ 
+@@ -1557,6 +1553,12 @@ void glBindTexture(GLenum target, GLuint texture) {
+     textureObject->target = targetR;
+ }
+ 
++GLuint mg_buffer_texture_at_unit(int unit) {
++    if (unit < 0 || unit >= MAX_TEXTURE_IMAGE_UNITS) return 0;
++    const TextureObject* t = GetTextureUnit(unit).GetBindingSlot(TextureTarget::TEXTURE_BUFFER).GetBoundObject();
++    return t ? t->texture : 0;
++}
++
+ void glDeleteTextures(GLsizei n, const GLuint* textures) {
+     LOG()
+     INIT_CHECK_GL_ERROR
+@@ -1565,6 +1567,7 @@ void glDeleteTextures(GLsizei n, const GLuint* textures) {
+ 
+     for (GLsizei i = 0; i < n; ++i) {
+         MarkTextureObjectForDeletion(textures[i]);
++        if (hardware->emulate_texture_buffer) tbo_texture_deleted(textures[i]);
+         // Deleting a bound texture resets that binding to 0, in the current context
+         // only, so the driver shadow has to follow or it would keep reporting a
+         // name that no longer exists. The sibling contexts of the share group are
+diff --git a/MobileGlues-cpp/gl/texture.h b/MobileGlues-cpp/gl/texture.h
+index 6080c4a..17c5791 100644
+--- a/MobileGlues-cpp/gl/texture.h
++++ b/MobileGlues-cpp/gl/texture.h
+@@ -143,5 +143,7 @@ bool mg_driver_texture_binding_at_unit(int unit, GLenum target, GLuint* out);
+ // gl_state->current_tex_unit outside the windows where this layer borrows a unit
+ // for its own work; this is the one that is right inside them too.
+ int mg_driver_active_texture_unit(void);
++// The buffer texture the application bound to a unit.
++GLuint mg_buffer_texture_at_unit(int unit);
+ 
+ #endif
+\ No newline at end of file
+diff --git a/MobileGlues-cpp/gles/loader.cpp b/MobileGlues-cpp/gles/loader.cpp
+index ccc8e22..6bf55b1 100644
+--- a/MobileGlues-cpp/gles/loader.cpp
++++ b/MobileGlues-cpp/gles/loader.cpp
+@@ -5,6 +5,9 @@
+ // SPDX-License-Identifier: LGPL-2.1-only
+ // End of Source File Header
+ 
++#include <initializer_list>
++#include <set>
++#include <string>
+ #include <cstring>
+ #include <cstdio>
+ #include <limits.h>
+@@ -320,6 +323,73 @@ void InitGLESCapabilities() {
+     }
+ }
+ 
++// Entry points that became core in ES 3.2. Below that a strict driver (ANGLE)
++// exports the core name but rejects every call to it with GL_INVALID_OPERATION;
++// only the suffixed name of the extension works.
++static void use_extension_entry_points() {
++    LOAD_EGL(eglGetProcAddress);
++    std::set<std::string> have;
++    GLint n = 0;
++    GLES.glGetIntegerv(GL_NUM_EXTENSIONS, &n);
++    for (GLint i = 0; i < n; ++i)
++        if (const auto* e = (const char*)GLES.glGetStringi(GL_EXTENSIONS, i)) have.insert(e);
++
++    const auto find = [&](const char* name, std::initializer_list<const char*> extensions) -> void* {
++        for (const char* e : extensions) {
++            if (!have.count(e)) continue;
++            const std::string suffixed = std::string(name) + std::string(e).substr(3, 3);
++            void* p = proc_address(gles, suffixed.c_str());
++            if (!p && egl_eglGetProcAddress) p = (void*)egl_eglGetProcAddress(suffixed.c_str());
++            if (p) return p;
++        }
++        return nullptr;
++    };
++#define USE_EXT(name, ...)                                                                                             \
++    if (void* p = find(#name, {__VA_ARGS__})) GLES.name = (name##_PTR)p;
++#define USE_EXT_OR_NULL(name, ...) GLES.name = (name##_PTR)find(#name, {__VA_ARGS__});
++#define INDEXED "GL_OES_draw_buffers_indexed", "GL_EXT_draw_buffers_indexed"
++#define BORDER "GL_OES_texture_border_clamp", "GL_EXT_texture_border_clamp"
++#define BASE_VERTEX "GL_OES_draw_elements_base_vertex", "GL_EXT_draw_elements_base_vertex"
++    USE_EXT(glEnablei, INDEXED)
++    USE_EXT(glDisablei, INDEXED)
++    USE_EXT(glIsEnabledi, INDEXED)
++    USE_EXT(glBlendEquationi, INDEXED)
++    USE_EXT(glBlendEquationSeparatei, INDEXED)
++    USE_EXT(glBlendFunci, INDEXED)
++    USE_EXT(glBlendFuncSeparatei, INDEXED)
++    USE_EXT(glColorMaski, INDEXED)
++    USE_EXT(glTexParameterIiv, BORDER)
++    USE_EXT(glTexParameterIuiv, BORDER)
++    USE_EXT(glGetTexParameterIiv, BORDER)
++    USE_EXT(glGetTexParameterIuiv, BORDER)
++    USE_EXT(glSamplerParameterIiv, BORDER)
++    USE_EXT(glSamplerParameterIuiv, BORDER)
++    USE_EXT(glGetSamplerParameterIiv, BORDER)
++    USE_EXT(glGetSamplerParameterIuiv, BORDER)
++    USE_EXT(glCopyImageSubData, "GL_OES_copy_image", "GL_EXT_copy_image")
++    USE_EXT(glMinSampleShading, "GL_OES_sample_shading")
++    USE_EXT(glBlendBarrier, "GL_KHR_blend_equation_advanced")
++    USE_EXT(glDebugMessageControl, "GL_KHR_debug")
++    USE_EXT(glDebugMessageInsert, "GL_KHR_debug")
++    USE_EXT(glDebugMessageCallback, "GL_KHR_debug")
++    USE_EXT(glGetDebugMessageLog, "GL_KHR_debug")
++    USE_EXT(glPushDebugGroup, "GL_KHR_debug")
++    USE_EXT(glPopDebugGroup, "GL_KHR_debug")
++    USE_EXT(glObjectLabel, "GL_KHR_debug")
++    USE_EXT(glGetObjectLabel, "GL_KHR_debug")
++    USE_EXT(glObjectPtrLabel, "GL_KHR_debug")
++    USE_EXT(glGetObjectPtrLabel, "GL_KHR_debug")
++    // The callers of these three have a fallback for a null pointer.
++    USE_EXT_OR_NULL(glDrawElementsBaseVertex, BASE_VERTEX)
++    USE_EXT_OR_NULL(glDrawRangeElementsBaseVertex, BASE_VERTEX)
++    USE_EXT_OR_NULL(glDrawElementsInstancedBaseVertex, BASE_VERTEX)
++#undef BASE_VERTEX
++#undef BORDER
++#undef INDEXED
++#undef USE_EXT_OR_NULL
++#undef USE_EXT
++}
++
+ void init_target_gles() {
+     init_gl_state();
+ 
+@@ -708,16 +778,5 @@ void init_target_gles() {
+     InitGLESCapabilities();
+     LogOpenGLExtensions();
+ 
+-    bool noCoreBaseVertex = g_gles_caps.major < 3 || (g_gles_caps.major == 3 && g_gles_caps.minor < 2);
+-    if (noCoreBaseVertex) {
+-        if (g_gles_caps.GL_OES_draw_elements_base_vertex) {
+-            g_gles_func.glDrawElementsBaseVertex =
+-                (glDrawElementsBaseVertex_PTR)proc_address(gles, "glDrawElementsBaseVertexOES");
+-        } else if (g_gles_caps.GL_EXT_draw_elements_base_vertex) {
+-            g_gles_func.glDrawElementsBaseVertex =
+-                (glDrawElementsBaseVertex_PTR)proc_address(gles, "glDrawElementsBaseVertexEXT");
+-        } else {
+-            g_gles_func.glDrawElementsBaseVertex = nullptr;
+-        }
+-    }
++    if (g_gles_caps.major == 3 && g_gles_caps.minor < 2) use_extension_entry_points();
+ }

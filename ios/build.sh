@@ -8,7 +8,10 @@ set -euo pipefail
 
 UPSTREAM=https://github.com/AngelAuraMC/Amethyst-iOS
 COMMIT=f98c4133c72d39e06ceac42b57cc4477c52105fc
-VERSION=1.1.9
+VERSION=1.2.0
+# MobileGlues 2 для Minecraft 26+ (LGPL-2.1), правки в patches/mobileglues2
+MG2=https://github.com/MobileGL-Dev/MobileGlues
+MG2_COMMIT=e341beb88fea57e9e4153d36efa0ba1333f77dc0
 
 IOS=$(cd "$(dirname "$0")" && pwd)
 MODE=${1:-ipa}
@@ -24,6 +27,20 @@ prepare() {
     git -C "$SRC" checkout -q -B main FETCH_HEAD
     git -C "$SRC" submodule update -q --init --recursive --depth 1
     for p in "$IOS"/patches/*.patch; do git -C "$SRC" apply --whitespace=nowarn "$p"; done
+
+    local mg=$SRC/Natives/external/MobileGlues2
+    git init -q -b main "$mg"
+    git -C "$mg" fetch -q --depth 1 "$MG2" "$MG2_COMMIT"
+    git -C "$mg" checkout -q -B main FETCH_HEAD
+    git -C "$mg" submodule update -q --init --depth 1 MobileGlues-cpp/3rdparty/{xxhash,glslang,SPIRV-Cross} MobileGlues-cpp/include/ska
+    for p in "$IOS"/patches/mobileglues2/*.patch; do git -C "$mg" apply --whitespace=nowarn "$p"; done
+
+    # Классы LWJGL и SDL для Minecraft 26+; compile/ нужен только компилятору
+    cp -R "$IOS/src/lwjgl/." "$SRC/JavaApp/src/lwjgl/"
+    cp "$IOS"/resources/lwjgl/*.jar "$SRC/JavaApp/libs/lwjgl/"
+    mkdir -p "$SRC/JavaApp/libs/compile"
+    cp "$IOS"/resources/lwjgl/compile/*.jar "$SRC/JavaApp/libs/compile/"
+    cp "$IOS"/resources/frameworks/*.dylib "$SRC/Natives/resources/Frameworks/"
 
     # Имя в текстах интерфейса; название скрипта StikDebug «Amethyst-MeloNX.js» остаётся.
     find "$SRC/Natives/resources" -name '*.strings' -print0 \

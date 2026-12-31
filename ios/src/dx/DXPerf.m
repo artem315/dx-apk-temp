@@ -121,6 +121,7 @@ static NSString *DXPatchText(NSString *p) {
     NSString *t = i.releaseTime.length >= 10 ? [i.releaseTime substringToIndex:10] : @"9999";
     BOOL compat = [t compare:@"2021-03-10"] == NSOrderedAscending;
     BOOL gl4esNew = [t compare:@"2025-02-07"] != NSOrderedAscending;
+    BOOL modern = [i.mcVersion hasPrefix:@"26."];
     BOOL sodium = NO;
     for (NSString *f in [fm contentsOfDirectoryAtPath:i.modsDir error:nil]) {
         NSString *low = f.lowercaseString;
@@ -135,6 +136,9 @@ static NSString *DXPatchText(NSString *p) {
         else if (sodium) { status = 3; [reasons addObject:DXS(@"dx_advisor_reason_sodium")]; }
         else { status = 2; }
         [reasons addObject:DXS(@"dx_renderer_gl4es_desc")];
+    } else if (modern && ![r isEqualToString:@"libmobileglues.dylib"]) {
+        status = 3;
+        [reasons addObject:DXS(@"dx_advisor_reason_mg2")];
     } else if ([r isEqualToString:@"libmobileglues.dylib"]) {
         status = compat ? 3 : 0;
         if (compat) [reasons addObject:DXS(@"dx_advisor_reason_compat")];

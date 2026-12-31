@@ -72,7 +72,7 @@ jobs:
           ldid -e $APP/AngelAuraAmethyst | tr -d '[:space:]' | grep -q '<key>get-task-allow</key><true/>' || { echo 'нет get-task-allow'; exit 1; }
           ls $APP/java_runtimes $APP/dx $APP/Frameworks
           for v in 8 17 21 25; do test -f $APP/java_runtimes/java-$v-openjdk/release; done
-          for f in dx/dx_optimizer.jar dx/strings-ru.json dx/NotoSans-Bold.ttf dx/icons UniversalJIT26.js libs/lwjgl.jar libs/launcher.jar Assets.car AppIcon-Light60x60@2x.png Frameworks/libmobileglues.dylib; do test -s "$APP/$f" || { echo "нет $f"; exit 1; }; done
+          for f in dx/dx_optimizer.jar dx/strings-ru.json dx/NotoSans-Bold.ttf dx/icons UniversalJIT26.js libs/lwjgl.jar libs/launcher.jar Assets.car AppIcon-Light60x60@2x.png Frameworks/libmobileglues.dylib Frameworks/libmobileglues2.dylib Frameworks/libjnidispatch-6.dylib Frameworks/libjnidispatch-7.dylib; do test -s "$APP/$f" || { echo "нет $f"; exit 1; }; done
 
       # Релиз, а не артефакт: место под артефакты в репозитории уже заканчивалось.
       - name: Черновик релиза с .ipa

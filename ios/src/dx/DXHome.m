@@ -653,7 +653,7 @@ static void DXSelfTest(NSString *step) {
     if (self.navigationController.topViewController == self) [self rebuild];
 }
 
-// Движок создаёт профиль «(Default)» с последним релизом, а версии на SDL на iOS не запускаются.
+// Движок создаёт профиль «(Default)» с последним релизом, а он может быть новее проверенных версий.
 - (void)migrate {
     DXInstance *i = [DXInstance named:@"(Default)"];
     if (!i || [i dx:@"created"]) return;
