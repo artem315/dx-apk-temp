@@ -673,7 +673,7 @@ index 9c0ec31..b72a97c 100644
  NATIVE_FUNCTION_HEAD(GLsync, glFenceSync, GLenum condition, GLbitfield flags) NATIVE_FUNCTION_END(GLsync, glFenceSync, condition,flags)
  NATIVE_FUNCTION_HEAD(GLboolean, glIsSync, GLsync sync) NATIVE_FUNCTION_END(GLboolean, glIsSync, sync)
 diff --git a/MobileGlues-cpp/gl/glsl/glsl_for_es.cpp b/MobileGlues-cpp/gl/glsl/glsl_for_es.cpp
-index 659b5ac..a4b5465 100644
+index 659b5ac..fd3c3a3 100644
 --- a/MobileGlues-cpp/gl/glsl/glsl_for_es.cpp
 +++ b/MobileGlues-cpp/gl/glsl/glsl_for_es.cpp
 @@ -4,6 +4,7 @@
@@ -684,6 +684,15 @@ index 659b5ac..a4b5465 100644
  #include "glsl_for_es.h"
  
  #include <glslang/Public/ShaderLang.h>
+@@ -253,7 +254,7 @@ std::string GLSLtoGLSLES(const char* glsl_code, GLenum glsl_type, uint essl_vers
+     // which were stored already stripped, from being taken for that.
+     std::string sha256_string(glsl_code);
+     sha256_string += "\n//" + std::to_string(MAJOR) + "." + std::to_string(MINOR) + "." + std::to_string(REVISION) +
+-                     "|" + std::to_string(essl_version) + "|udef";
++                     "|" + std::to_string(essl_version) + "|udef|outidx";
+     const char* cachedESSL = Cache::get_instance().get(sha256_string.c_str());
+     if (cachedESSL) {
+         LOG_D("GLSL Hit Cache:\n%s\n-->\n%s", glsl_code, cachedESSL)
 @@ -393,55 +394,6 @@ static size_t find_insertion_point(const std::string& glsl) {
      return insertion_point;
  }
@@ -752,10 +761,52 @@ index 659b5ac..a4b5465 100644
      return ret;
  }
  
-@@ -772,6 +719,7 @@ std::string GLSLtoGLSLES_2(const char* glsl_code, GLenum glsl_type, uint essl_ve
+@@ -742,6 +689,40 @@ std::string spirv_to_essl(std::vector<unsigned int> spirv, uint essl_version, in
+ }
+ 
+ static bool glslang_inited = false;
++// ESSL 3.x only lets a fragment shader index an array of outputs with a constant
++// (ANGLE enforces it), while desktop GLSL writes such arrays in a loop, as the
++// order-independent transparency shaders of Minecraft 26.3 do. The shader then
++// works on an ordinary global array, copied to the real outputs after main().
++static std::string process_dynamic_output_index(const std::string& essl) {
++    static const std::regex decl(
++        R"((layout\([^)]*\)\s*)?\bout\s+((?:(?:lowp|mediump|highp)\s+)?\w+)\s+(\w+)\s*\[\s*(\d+)\s*\]\s*;)");
++    std::string result = essl, copies;
++    std::smatch m;
++    auto from = result.cbegin();
++    while (std::regex_search(from, result.cend(), m, decl)) {
++        const std::string layout = m[1], type = m[2], name = m[3];
++        const int count = std::stoi(m[4]);
++        const size_t at = m.position(0) + (from - result.cbegin()), length = m.length(0);
++        const std::string rest = result.substr(at + length);
++        const std::regex use("\\b" + name + "\\s*\\[\\s*(?!\\d+\\s*\\])");
++        std::string replacement = result.substr(at, length);
++        if (std::regex_search(rest, use)) {
++            replacement = layout + "out " + type + " dx_out_" + name + "[" + std::to_string(count) + "];\n" + type + " " +
++                          name + "[" + std::to_string(count) + "];";
++            for (int n = 0; n < count; ++n) {
++                const std::string index = "[" + std::to_string(n) + "]";
++                copies += "    dx_out_" + name + index + " = " + name + index + ";\n";
++            }
++            result.replace(at, length, replacement);
++        }
++        from = result.cbegin() + at + replacement.size();
++    }
++    if (copies.empty()) return essl;
++    static const std::regex entry(R"(\bvoid\s+main\s*\(\s*(?:void)?\s*\))");
++    if (!std::regex_search(result, entry)) return essl;
++    return std::regex_replace(result, entry, "void dx_main()") + "\nvoid main()\n{\n    dx_main();\n" + copies + "}\n";
++}
++
+ std::string GLSLtoGLSLES_2(const char* glsl_code, GLenum glsl_type, uint essl_version, int& return_code) {
+     std::string correct_glsl_str = preprocess_glsl(glsl_code, glsl_type);
+     LOG_D("Firstly converted GLSL:\n%s", correct_glsl_str.c_str())
+@@ -772,6 +753,8 @@ std::string GLSLtoGLSLES_2(const char* glsl_code, GLenum glsl_type, uint essl_ve
      }
      essl = processOutColorLocations(essl);
      essl = forceSupporterOutput(essl);
++    if (glsl_type == GL_FRAGMENT_SHADER) essl = process_dynamic_output_index(essl);
 +    if (hardware->emulate_texture_buffer) essl = tbo_rewrite_essl(essl);
  
      LOG_D("Originally GLSL to GLSL ES Complete: \n%s", essl.c_str())
