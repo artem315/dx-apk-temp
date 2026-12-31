@@ -309,6 +309,17 @@ static void DXPrepare(DXInstance *i, NSString *path, BOOL network) {
     });
 }
 
+void DXInstallerFinished(void) {
+    if (!DXInstallerOffline || NSThread.isMainThread) return;
+    dispatch_semaphore_t closed = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:DXS(@"dx_installer_done") message:DXS(@"dx_installer_done_text") preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:DXS(@"dx_installer_close") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { dispatch_semaphore_signal(closed); }]];
+        [DXTopVC() presentViewController:alert animated:YES completion:nil];
+    });
+    dispatch_semaphore_wait(closed, DISPATCH_TIME_FOREVER);
+}
+
 void DXRunInstaller(DXInstance *i) {
     if (DXStopWithoutJIT()) return;
     NSString *jar = [i dx:@"installer"];
@@ -318,13 +329,13 @@ void DXRunInstaller(DXInstance *i) {
         DXPrepare(i, path, NO);
         return;
     }
-    DXInstallerOffline = [[i dx:@"offline"] boolValue];
     // Установщику нужен launcher_profiles.json в папке игры.
     NSString *profiles = [NSString stringWithFormat:@"%s/launcher_profiles.json", getenv("GAME_DIR")];
     if (![fm fileExistsAtPath:profiles]) DXWriteJSON(@{@"profiles": @{}}, profiles);
     NSString *text = DXS(@"dx_new_installer", DXLoaderName([i dx:@"installerLoader"]));
     if ([fm fileExistsAtPath:DXVersionJsonPath(i.versionId)]) text = [NSString stringWithFormat:@"%@\n\n%@", DXS(@"dx_installer_unfinished"), text];
     DXConfirm(DXS(@"dx_run_installer"), text, DXS(@"dx_ok"), ^{
+        DXInstallerOffline = [[i dx:@"offline"] boolValue];
         [DXNav() enterModInstallerWithPath:path hitEnterAfterWindowShown:YES];
     });
 }

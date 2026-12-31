@@ -70,7 +70,10 @@ NSArray<NSString *> *DXInstallerOutputs(NSString *jar);
 // Скачивает всё, что установщик качал бы сам, и проверяет SHA-1. *offline: установщик обойдётся без интернета.
 // network = NO: только проверить; если чего-то не хватает, *needsNetwork = YES.
 BOOL DXPrepareInstaller(NSString *jar, BOOL network, void (^progress)(NSInteger done, NSInteger total), BOOL *offline, BOOL *needsNetwork, NSError **error);
-extern BOOL DXInstallerOffline;         // запущенному установщику интернет не нужен
+// Все файлы на месте: установщик работает на Java 17 без окна и без интернета.
+// Java 8 на iOS 27 падает во время установки (Native memory allocation … for Chunk::new).
+extern BOOL DXInstallerOffline;
+void DXInstallerFinished(void);         // сообщает об успехе и ждёт нажатия; не из главного потока
 BOOL DXOutputsReady(NSArray<NSString *> *outputs);
 NSString *DXExpectedVersionId(NSString *loader, NSString *mc, NSString *version);
 NSString *DXDownloadInstaller(NSString *loader, NSString *mc, NSString *version, NSError **error);

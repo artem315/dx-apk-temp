@@ -33,32 +33,44 @@ index 08004e6..93d4279 100644
    "-framework UIKit"
    "-framework UniformTypeIdentifiers"
 diff --git a/Natives/JavaGUIViewController.m b/Natives/JavaGUIViewController.m
-index f4e1195..a5205c2 100644
+index f4e1195..4727f78 100644
 --- a/Natives/JavaGUIViewController.m
 +++ b/Natives/JavaGUIViewController.m
-@@ -9,6 +9,7 @@
+@@ -9,6 +9,8 @@
  #import "ios_uikit_bridge.h"
  #include "glfw_keycodes.h"
  #include "utils.h"
 +#import "dx/DXGame.h"
++#import "dx/DXKit.h"
  
  #define SPECIALBTN_LOGOUTPUT -100
  
-@@ -52,6 +53,13 @@ void AWTInputBridge_sendKey(int keycode) {
+@@ -52,6 +54,13 @@ void AWTInputBridge_sendKey(int keycode) {
      AWTInputBridge_nativeSendData(EVENT_TYPE_KEY, ' ', keycode, 0, 0);
  }
  
 +// Старые установщики скачивают библиотеки сами: до этого надо отключить VPN, который был нужен для JIT.
 +// Пока отладчик подключён, VPN трогать нельзя.
 +static void DXInstallerEnter(void) {
-+    if (!DXInstallerOffline && !JIT26IsLikelyDebuggerKeepAttached() && DXAskVPNOff(^{ DXInstallerEnter(); })) return;
++    if (!JIT26IsLikelyDebuggerKeepAttached() && DXAskVPNOff(^{ DXInstallerEnter(); })) return;
 +    AWTInputBridge_sendKey('\n');
 +}
 +
  @interface SurfaceView() {
      JNIEnv *surfaceJNIEnv;
      jclass class_CTCScreen;
-@@ -107,7 +115,7 @@ void AWTInputBridge_sendKey(int keycode) {
+@@ -63,8 +72,8 @@ void AWTInputBridge_sendKey(int keycode) {
+ 
+ @implementation SurfaceView
+ - (void)refreshBuffer {
+-    if (!runtimeJavaVMPtr) {
+-        // JVM is not ready yet
++    if (!runtimeJavaVMPtr || DXInstallerOffline) {
++        // JVM is not ready yet (or the installer runs without a window)
+         return;
+     } else if (!surfaceJNIEnv) {
+         // Obtain JNIEnvs
+@@ -107,7 +116,7 @@ void AWTInputBridge_sendKey(int keycode) {
          shouldHitEnterAfterWindowShown = NO;
          dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^(void){
              // Auto hit Enter to install immediately
@@ -67,8 +79,47 @@ index f4e1195..a5205c2 100644
          });
      }
  }
+@@ -291,6 +300,29 @@ void AWTInputBridge_sendKey(int keycode) {
+     [self.view addSubview:self.ctrlView];
+     [self loadCustomControls];
+ 
++    if (DXInstallerOffline) {
++        UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleLarge];
++        spinner.color = UIColor.whiteColor;
++        [spinner startAnimating];
++        UILabel *label = [UILabel new];
++        label.text = DXS(@"dx_installer_running");
++        label.textColor = UIColor.whiteColor;
++        label.textAlignment = NSTextAlignmentCenter;
++        label.numberOfLines = 0;
++        UIStackView *status = [[UIStackView alloc] initWithArrangedSubviews:@[spinner, label]];
++        status.axis = UILayoutConstraintAxisVertical;
++        status.spacing = 16;
++        status.userInteractionEnabled = NO;
++        status.translatesAutoresizingMaskIntoConstraints = NO;
++        [self.view addSubview:status];
++        [NSLayoutConstraint activateConstraints:@[
++            [status.centerXAnchor constraintEqualToAnchor:self.view.centerXAnchor],
++            [status.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
++            [status.widthAnchor constraintLessThanOrEqualToAnchor:self.view.widthAnchor multiplier:0.8]
++        ]];
++        UIApplication.sharedApplication.idleTimerDisabled = YES;
++    }
++
+     self.logOutputView = [[PLLogOutputView alloc] initWithFrame:self.view.frame];
+     self.logOutputView.navController.additionalSafeAreaInsets = self.view.safeAreaInsets;
+     [self addChildViewController:self.logOutputView.navController];
+@@ -412,7 +444,7 @@ dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+     uint16_t majorVer = OSSwapConstInt16(version[1]);
+     NSLog(@"[ModInstaller] Main class version: %u.%u", majorVer, minorVer);
+ 
+-    return _requiredJavaVersion = MAX(2, majorVer - 44);
++    return _requiredJavaVersion = MAX(DXInstallerOffline ? 17 : 2, majorVer - 44);
+ }
+ 
+ - (void)showErrorMessage:(NSString *)message {
 diff --git a/Natives/JavaLauncher.m b/Natives/JavaLauncher.m
-index 1d0e06f..0afc3d9 100644
+index 1d0e06f..50bab5a 100644
 --- a/Natives/JavaLauncher.m
 +++ b/Natives/JavaLauncher.m
 @@ -14,6 +14,7 @@
@@ -118,7 +169,15 @@ index 1d0e06f..0afc3d9 100644
  int launchJVM(NSString *username, id launchTarget, int width, int height, int minVersion) {
      NSLog(@"[JavaLauncher] Beginning JVM launch");
  
-@@ -244,6 +222,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -173,6 +151,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+     }
+ 
+     BOOL launchJar = NO;
++    if ([launchTarget isKindOfClass:NSDictionary.class]) DXInstallerOffline = NO;
+     NSString *gameDir;
+     NSString *defaultJRETag;
+     NSCAssert(launchTarget, @"Unexpected nil launchTarget");
+@@ -244,6 +223,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
      } else {
          allocmem = getPrefInt(@"java.allocated_memory");
      }
@@ -126,7 +185,7 @@ index 1d0e06f..0afc3d9 100644
      NSLog(@"[JavaLauncher] Max RAM allocation is set to %d MB", allocmem);
      if (!validateVirtualMemorySpace(allocmem)) {
          UIKit_returnToSplitView();
-@@ -255,8 +234,13 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -255,8 +235,13 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
          return 1;
      }
  
@@ -140,7 +199,7 @@ index 1d0e06f..0afc3d9 100644
      
      int margc = -1;
      const char *margv[1000];
-@@ -266,7 +250,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -266,7 +251,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
      if (!launchJar) {
          margv[++margc] = "-Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader";
      }
@@ -149,7 +208,7 @@ index 1d0e06f..0afc3d9 100644
      margv[++margc] = [NSString stringWithFormat:@"-Xmx%dM", allocmem].UTF8String;
      margv[++margc] = [NSString stringWithFormat:@"-Djava.library.path=%@/Frameworks", NSBundle.mainBundle.bundlePath].UTF8String;
      margv[++margc] = [NSString stringWithFormat:@"-Duser.dir=%@", gameDir].UTF8String;
-@@ -295,7 +279,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -295,7 +280,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
      }
  
      if (!launchJar) {
@@ -158,7 +217,7 @@ index 1d0e06f..0afc3d9 100644
          if (dxAgent) {
              margv[++margc] = dxAgent.UTF8String;
          }
-@@ -305,6 +289,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -305,6 +290,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
      // Workaround random stack guard allocation crashes
      margv[++margc] = "-XX:+UnlockExperimentalVMOptions";
      margv[++margc] = "-XX:+DisablePrimordialThreadGuardPages";
@@ -166,8 +225,19 @@ index 1d0e06f..0afc3d9 100644
  
      // On iOS 26, use mirror mapped JIT by default
      if (@available(iOS 26.0, *)) {
+@@ -414,6 +400,10 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+         margv[++margc] = [launchTarget[@"id"] UTF8String];
+     } else {
+         margv[++margc] = [launchTarget UTF8String];
++        if (DXInstallerOffline) {
++            margv[++margc] = "--installClient";
++            margv[++margc] = getenv("GAME_DIR");
++        }
+     }
+     //margv[++margc] = "ghidra.GhidraRun";
+ 
 diff --git a/Natives/LauncherNavigationController.m b/Natives/LauncherNavigationController.m
-index eee30d9..2c58a23 100644
+index eee30d9..8919fb3 100644
 --- a/Natives/LauncherNavigationController.m
 +++ b/Natives/LauncherNavigationController.m
 @@ -17,6 +17,7 @@
@@ -201,7 +271,15 @@ index eee30d9..2c58a23 100644
  }
  
  // Invoked by: startup, instance change event
-@@ -384,6 +377,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+@@ -244,6 +237,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+     JavaGUIViewController *vc = [[JavaGUIViewController alloc] init];
+     vc.filepath = path;
+     vc.hitEnterAfterWindowShown = hitEnter;
++    if (!hitEnter) DXInstallerOffline = NO;     // свой .jar из файлов: обычный запуск с окном
+     if (!vc.requiredJavaVersion) {
+         return;
+     }
+@@ -384,6 +378,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
          self.progressViewMain.observedProgress = nil;
          if (self.task.metadata) {
              __block NSDictionary *metadata = self.task.metadata;
@@ -209,7 +287,7 @@ index eee30d9..2c58a23 100644
              [self invokeAfterJITEnabled:^{
                  UIKit_launchMinecraftSurfaceVC(self.view.window, metadata);
              }];
-@@ -423,6 +417,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+@@ -423,6 +418,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
  }
  
  - (void)invokeAfterJITEnabled:(void(^)(void))handler {
@@ -276,3 +354,20 @@ index 9b41761..40badb4 100644
              @"debug_logging": @(!CONFIG_RELEASE),
          }.mutableCopy,
          @"video": @{ // Video & Audio
+diff --git a/Natives/main_hook.m b/Natives/main_hook.m
+index 40491ba..2673f9f 100644
+--- a/Natives/main_hook.m
++++ b/Natives/main_hook.m
+@@ -1,3 +1,4 @@
++#import "dx/DXGame.h"
+ #import <Foundation/Foundation.h>
+ #import "PLLogOutputView.h"
+ #import "SurfaceViewController.h"
+@@ -56,6 +57,7 @@ void hooked___assert_rtn(const char* func, const char* file, int line, const cha
+ void hooked_exit(int code) {
+     NSLog(@"exit(%d) called", code);
+     if (code == 0) {
++        DXInstallerFinished();
+         dispatch_async(dispatch_get_main_queue(), ^{
+             [UIApplication.sharedApplication performSelector:@selector(suspend)];
+         });
