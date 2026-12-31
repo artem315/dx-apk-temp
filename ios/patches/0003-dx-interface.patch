@@ -1,5 +1,5 @@
 diff --git a/Natives/CMakeLists.txt b/Natives/CMakeLists.txt
-index 08004e6..4bc9ddb 100644
+index 08004e6..93d4279 100644
 --- a/Natives/CMakeLists.txt
 +++ b/Natives/CMakeLists.txt
 @@ -106,6 +106,18 @@ add_executable(AngelAuraAmethyst
@@ -21,6 +21,17 @@ index 08004e6..4bc9ddb 100644
    ctxbridges/gl_bridge.m
    ctxbridges/osm_bridge.m
   
+@@ -194,8 +206,10 @@ target_link_libraries(AngelAuraAmethyst
+   "-framework CoreGraphics"
+   "-framework CoreImage"
+   "-framework CoreMotion"
++  "-framework CoreText"
+   "-framework GameController"
+   "-framework IOKit"
++  "-framework Metal"
+   "-framework QuartzCore"
+   "-framework UIKit"
+   "-framework UniformTypeIdentifiers"
 diff --git a/Natives/JavaLauncher.m b/Natives/JavaLauncher.m
 index 1d0e06f..628774c 100644
 --- a/Natives/JavaLauncher.m

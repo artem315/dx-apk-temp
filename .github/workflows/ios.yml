@@ -58,7 +58,7 @@ jobs:
 
       - name: Сборка .ipa
         if: inputs.mode == 'full'
-        run: ios/build.sh ipa > build.log 2>&1 || { tail -60 build.log; echo '--- ошибки'; grep -nE 'error:|\*\*\*|No such file|not found|curl:' build.log | head -60; exit 1; }
+        run: ios/build.sh ipa > build.log 2>&1 || { tail -60 build.log; echo '--- ошибки'; grep -nE -A4 'Undefined symbols|error:|\*\*\*|No such file|not found|curl:' build.log | head -60; exit 1; }
 
       - name: Проверка .ipa
         if: inputs.mode == 'full'
