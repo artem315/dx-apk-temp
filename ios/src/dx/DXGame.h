@@ -59,6 +59,8 @@ NSArray<NSString *> *DXVPNAppKeys(void);     // значения general.dx_vpn_
 NSString *DXVPNAppName(NSString *key);
 BOOL DXAskVPNOff(void (^done)(void));
 BOOL DXAskVPNOn(void (^done)(void));
+void DXVPNOffInGame(void);              // из glfwInit, поток игры: JIT уже получен, VPN больше не нужен
+void DXPrepareEmbeddium(NSString *gameDir, NSArray<NSString *> *mods, NSString *renderer);
 void DXDownloadFinished(void);          // файлы выбранной сборки скачаны и проверены
 NSString *DXVersionsError(void);        // nil, если последняя загрузка удалась
 NSString *DXVersionJsonPath(NSString *versionId);

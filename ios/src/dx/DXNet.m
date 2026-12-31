@@ -309,7 +309,7 @@ BOOL DXInternetWorks(void) {
     dispatch_group_t group = dispatch_group_create();
     NSObject *lock = [NSObject new];
     __block NSInteger failed = 0;
-    for (NSString *host in @[@"piston-meta.mojang.com", @"libraries.minecraft.net", @"resources.download.minecraft.net", @"maven.minecraftforge.net", @"api.modrinth.com"]) {
+    for (NSString *host in @[@"piston-meta.mojang.com", @"libraries.minecraft.net", @"resources.download.minecraft.net", @"maven.minecraftforge.net", @"maven.neoforged.net", @"meta.fabricmc.net", @"api.modrinth.com"]) {
         NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"https://%@/", host]]];
         request.HTTPMethod = @"HEAD";
         [request setValue:DXUserAgent() forHTTPHeaderField:@"User-Agent"];

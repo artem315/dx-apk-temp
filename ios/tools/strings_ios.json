@@ -171,5 +171,7 @@
 "dx_vpn_auto_off": ["Отключаю %1$s", "Turning %1$s off"],
 "dx_vpn_auto_back": ["Сейчас откроется Clash Mi. Подождите пару секунд и нажмите «◀ DX Launcher» вверху слева. Дальше лаунчер продолжит сам.", "Clash Mi will open now. Wait a couple of seconds and tap “◀ DX Launcher” at the top left. The launcher will go on by itself."],
 "dx_vpn_auto_wait": ["LocalDevVPN откроется и сам вернёт вас сюда.", "LocalDevVPN will open and bring you back by itself."],
-"dx_vpn_check": ["Проверяю интернет…", "Checking the internet…"]
+"dx_vpn_check": ["Проверяю интернет…", "Checking the internet…"],
+"dx_vpn_off_game": ["Отключать VPN перед окном игры", "Turn the VPN off before the game window"],
+"dx_vpn_off_game_desc": ["VPN нужен только для включения JIT. Если с ним не открываются серверы Minecraft, лаунчер отключит его, чтобы работали скины и сетевая игра.", "The VPN is only needed to enable JIT. If Minecraft servers cannot be reached through it, the launcher turns it off so that skins and multiplayer work."]
 }

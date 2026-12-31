@@ -93,7 +93,7 @@ static NSString *DXVPNApp(void) {
 }
 
 // Открывает Clash Mi или LocalDevVPN с командой и ждёт, пока VPN переключится, а лаунчер снова окажется на экране.
-static void DXSwitchVPN(NSString *app, BOOL on, void (^done)(void)) {
+static void DXSwitchVPN(NSString *app, BOOL on, void (^done)(void), void (^cancelled)(void)) {
     BOOL local = [app isEqualToString:@"localdevvpn"];
     NSString *url = local ? [NSString stringWithFormat:@"localdevvpn://%@?scheme=amethyst", on ? @"enable" : @"disable"]
         : (on ? @"clashmi://connect" : @"clashmi://disconnect");
@@ -107,7 +107,11 @@ static void DXSwitchVPN(NSString *app, BOOL on, void (^done)(void)) {
         if (!ok) vpnAgain = YES;            // дальше обычное окно с просьбой
         [wait dismissViewControllerAnimated:YES completion:done];
     };
-    [wait addAction:[UIAlertAction actionWithTitle:DXS(@"dx_cancel") style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) { finished = YES; }]];
+    [wait addAction:[UIAlertAction actionWithTitle:DXS(@"dx_cancel") style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
+        if (finished) return;
+        finished = YES;
+        if (cancelled) cancelled();
+    }]];
     [DXTopVC() presentViewController:wait animated:YES completion:nil];
     // Полторы секунды, чтобы успеть прочитать, как вернуться.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1.5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
@@ -142,7 +146,7 @@ static BOOL DXAskVPN(BOOL on, void (^done)(void)) {
     BOOL attached = !on && JIT26IsLikelyDebuggerKeepAttached();
     NSString *app = vpnAgain || attached ? nil : DXVPNApp();
     if (app && on) {
-        DXSwitchVPN(app, on, done);
+        DXSwitchVPN(app, on, done, nil);
         return YES;
     }
     if (!on && !vpnAgain) {
@@ -157,7 +161,7 @@ static BOOL DXAskVPN(BOOL on, void (^done)(void)) {
                         vpnSkip = YES;
                         done();
                     } else if (app) {
-                        DXSwitchVPN(app, NO, done);
+                        DXSwitchVPN(app, NO, done, nil);
                     } else {
                         DXAskVPNByHand(NO, done);
                     }
@@ -196,6 +200,24 @@ static BOOL DXAskVPNByHand(BOOL on, void (^done)(void)) {
 }
 
 BOOL DXAskVPNOff(void (^done)(void)) { return DXAskVPN(NO, done); }
+
+void DXVPNOffInGame(void) {
+    static BOOL once;
+    if (once || NSThread.isMainThread) return;
+    once = YES;
+    // Пока отладчик подключён, VPN трогать нельзя: связь с ним идёт через этот VPN.
+    if (!getPrefBool(@"general.dx_vpn_off_game") || !DXVPNActive() || JIT26IsLikelyDebuggerKeepAttached()) return;
+    __block NSString *app;
+    dispatch_sync(dispatch_get_main_queue(), ^{ app = DXVPNApp(); });
+    if (!app || DXInternetWorks()) return;
+    dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+    DXMainRun(^{
+        DXSwitchVPN(app, NO, ^{ dispatch_semaphore_signal(ready); }, ^{ dispatch_semaphore_signal(ready); });
+    });
+    dispatch_semaphore_wait(ready, DISPATCH_TIME_FOREVER);
+    vpnAgain = NO;
+    NSLog(@"[DX] VPN before the game window: %@", DXVPNActive() ? @"on" : @"off");
+}
 
 BOOL DXAskVPNOn(void (^done)(void)) {
     if (isJITEnabled(false) || getPrefBool(@"debug.debug_skip_wait_jit") || getEntitlementValue(@"jb.pmap_cs.custom_trust")
@@ -1015,6 +1037,27 @@ static NSString *DXReleaseVersion(NSString *javaHome) {
     return r.location == NSNotFound ? @"" : [text substringWithRange:NSMakeRange(r.location + 14, r.length - 14)];
 }
 
+// Embeddium с «Use Compact Vertex Format» роняет графику при входе в мир на MobileGlues
+// (MobileGlues-release#334). Выключаем настройку один раз: если игрок включит её снова, она останется.
+void DXPrepareEmbeddium(NSString *gameDir, NSArray<NSString *> *mods, NSString *renderer) {
+    if ([renderer hasPrefix:@"libOSMesa"]) return;
+    BOOL found = NO;
+    for (NSString *f in mods) if ([f.lowercaseString containsString:@"embeddium"]) found = YES;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *done = [gameDir stringByAppendingPathComponent:@"dx/embeddium_compact_off"];
+    if (!found || [fm fileExistsAtPath:done]) return;
+    NSString *file = [gameDir stringByAppendingPathComponent:@"config/embeddium-options.json"];
+    NSDictionary *old = DXReadJSON(file);
+    if ([fm fileExistsAtPath:file] && ![old isKindOfClass:NSDictionary.class]) return;
+    NSMutableDictionary *o = [NSMutableDictionary dictionaryWithDictionary:old ?: @{}];
+    NSMutableDictionary *performance = [NSMutableDictionary dictionaryWithDictionary:DXObj(o, @"performance") ?: @{}];
+    performance[@"use_compact_vertex_format"] = @NO;
+    o[@"performance"] = performance;
+    if (!DXWriteJSON(o, file)) return;
+    DXWriteJSON(@{@"done": @YES}, done);
+    NSLog(@"[DX] Embeddium: Use Compact Vertex Format is off (it crashes the graphics driver)");
+}
+
 void DXLaunchFlags(NSDictionary *version, NSString *gameDir, NSString *renderer, NSString *javaHome, int xmx, int *argc, const char **argv) {
     DXInstance *i = DXInstance.selected;
     NSString *full = DXReleaseVersion(javaHome);
@@ -1026,12 +1069,15 @@ void DXLaunchFlags(NSDictionary *version, NSString *gameDir, NSString *renderer,
         NSLog(@"[DX] JVM flag: %@", f);
     }
 
+    if (java >= 17) argv[++*argc] = "-XX:+ErrorFileToStdout";       // отчёт о вылете сразу в latestlog.txt
+
     // Список модов в журнале: по нему видно, что изменилось между запусками.
     NSArray *mods = [[fm contentsOfDirectoryAtPath:[gameDir stringByAppendingPathComponent:@"mods"] error:nil]
         filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF ENDSWITH[c] '.jar'"]];
     if (mods.count) {
         NSLog(@"[DX] Mods folder: %lu jar\n  %@", (unsigned long)mods.count,
             [[mods sortedArrayUsingSelector:@selector(localizedStandardCompare:)] componentsJoinedByString:@"\n  "]);
+        DXPrepareEmbeddium(gameDir, mods, renderer);
     }
 
     BOOL agent = DXAgentOn(i);

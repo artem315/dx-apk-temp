@@ -510,6 +510,17 @@ static void DXSelfTest(NSString *step) {
         }
         BOOL asked = !dry && needsNetwork;
         BOOL ok = jar && DXPrepareInstaller(copy, YES, ^(NSInteger a, NSInteger b) {}, &offline, &needsNetwork, &error);
+        // Настройка Embeddium: остальное в файле остаётся, второй раз файл не трогаем.
+        NSString *game = [NSTemporaryDirectory() stringByAppendingPathComponent:@"dx-embeddium"], *file = [game stringByAppendingPathComponent:@"config/embeddium-options.json"];
+        [fm removeItemAtPath:game error:nil];
+        DXWriteJSON(@{@"quality": @{@"a": @1}, @"performance": @{@"b": @2, @"use_compact_vertex_format": @YES}}, file);
+        DXPrepareEmbeddium(game, @[@"embeddium-0.3.31+mc1.20.1.jar"], @"auto");
+        NSDictionary *first = DXReadJSON(file);
+        DXWriteJSON(@{@"performance": @{@"use_compact_vertex_format": @YES}}, file);
+        DXPrepareEmbeddium(game, @[@"embeddium-0.3.31+mc1.20.1.jar"], @"auto");
+        BOOL embeddium = [first isEqual:@{@"quality": @{@"a": @1}, @"performance": @{@"b": @2, @"use_compact_vertex_format": @NO}}]
+            && [DXReadJSON(file)[@"performance"][@"use_compact_vertex_format"] boolValue];
+        NSLog(@"[DX TEST] embeddium ok=%d internet=%d vpn=%d", embeddium, DXInternetWorks(), DXVPNActive());
         NSLog(@"[DX TEST] install ok=%d offline=%d asked=%d outputs=%lu %@", ok, offline, asked, (unsigned long)DXInstallerOutputs(copy).count, error);
     } else {
         NSString *version = DXExpectedVersionId(@"forge", mc, number);

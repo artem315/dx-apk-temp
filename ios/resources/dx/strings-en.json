@@ -566,6 +566,8 @@
 "dx_vpn_manual": "I switch it myself",
 "dx_vpn_off": "Did you turn off Clash Mi?",
 "dx_vpn_off_again": "The VPN is still on",
+"dx_vpn_off_game": "Turn the VPN off before the game window",
+"dx_vpn_off_game_desc": "The VPN is only needed to enable JIT. If Minecraft servers cannot be reached through it, the launcher turns it off so that skins and multiplayer work.",
 "dx_vpn_off_restart": "The launcher is attached to StikDebug now. After the download, close the launcher completely and open it again.",
 "dx_vpn_off_skip": "Download anyway",
 "dx_vpn_off_text": "The download is about to start, and Clash Mi (or another VPN for JIT) gets in its way. Open Clash Mi, turn it off, come back and tap Yes.",

@@ -100,7 +100,7 @@ jobs:
           xcrun simctl io "$ID" screenshot shots/launcher.png
           # Скачивание Forge и игры самим лаунчером, установщик — на Java 17 без интернета.
           DATA=$(xcrun simctl get_app_container "$ID" com.dxlauncher.ios data)
-          dxtest() { SIMCTL_CHILD_DX_TEST=$1 xcrun simctl launch --terminate-running-process "$ID" com.dxlauncher.ios > /dev/null; for k in $(seq 60); do sleep 5; grep -a "DX TEST" "$DATA/Documents/latestlog.txt" && break; done; cp "$DATA/Documents/latestlog.txt" "shots/test-$1.txt"; }
+          dxtest() { SIMCTL_CHILD_DX_TEST=$1 xcrun simctl launch --terminate-running-process "$ID" com.dxlauncher.ios > /dev/null; for k in $(seq 60); do sleep 5; grep -aE "DX TEST. (install|game)" "$DATA/Documents/latestlog.txt" && break; done; cp "$DATA/Documents/latestlog.txt" "shots/test-$1.txt"; }
           dxtest install || true
           GD=$(dirname "$(find "$DATA" -type d -name libraries | grep -v java_runtimes | head -1)")
           J="${JAVA_HOME_17_ARM64:-$(/usr/libexec/java_home -v 17)}/bin/java"; "$J" -version

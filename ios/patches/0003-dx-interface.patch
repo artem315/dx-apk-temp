@@ -365,16 +365,17 @@ index ee1f40f..78bd766 100644
      self.manager = [[AFURLSessionManager alloc] initWithSessionConfiguration:configuration];
      self.fileList = [NSMutableArray new];
 diff --git a/Natives/PLPreferences.m b/Natives/PLPreferences.m
-index 9b41761..cab9f71 100644
+index 9b41761..66c1011 100644
 --- a/Natives/PLPreferences.m
 +++ b/Natives/PLPreferences.m
-@@ -16,6 +16,13 @@
+@@ -16,6 +16,14 @@
              @"check_sha": @YES,
              @"cosmetica": @NO,
              @"dx_optimizer": @YES,
 +            @"dx_perf": @YES,
 +            @"dx_isolate": @YES,
 +            @"dx_vpn_app": @"auto",
++            @"dx_vpn_off_game": @YES,
 +            @"dx_packs_url": @"",
 +            @"dx_packs_key": @"",
 +            @"dx_packs_http": @NO,
@@ -382,6 +383,24 @@ index 9b41761..cab9f71 100644
              @"debug_logging": @(!CONFIG_RELEASE),
          }.mutableCopy,
          @"video": @{ // Video & Audio
+diff --git a/Natives/egl_bridge.m b/Natives/egl_bridge.m
+index 606ccf1..a2fe9a9 100644
+--- a/Natives/egl_bridge.m
++++ b/Natives/egl_bridge.m
+@@ -1,4 +1,5 @@
+ #import "SurfaceViewController.h"
++#import "dx/DXGame.h"
+ 
+ #include "jni.h"
+ #include <assert.h>
+@@ -42,6 +43,7 @@ void* pojavGetCurrentContext() {
+ }
+ 
+ int pojavInit(BOOL useStackQueue) {
++    DXVPNOffInGame();
+     clientAPI = GLFW_OPENGL_API;
+     isInputReady = 1;
+     isUseStackQueueCall = useStackQueue;
 diff --git a/Natives/main_hook.m b/Natives/main_hook.m
 index 40491ba..8448617 100644
 --- a/Natives/main_hook.m

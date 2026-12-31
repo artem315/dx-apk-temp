@@ -86,6 +86,7 @@ static NSString *DXPrefText(NSString *kind, NSString *key) {
         }];
     }];
     [self dim:DXS(@"dx_vpn_app_desc") in:c];
+    [self toggle:DXS(@"dx_vpn_off_game") desc:DXS(@"dx_vpn_off_game_desc") on:getPrefBool(@"general.dx_vpn_off_game") in:c change:^(BOOL on) { setPrefBool(@"general.dx_vpn_off_game", on); }];
 
     [self section:DXS(@"dx_set_video")];
     c = [self card];
