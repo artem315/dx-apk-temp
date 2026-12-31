@@ -27,6 +27,7 @@ extern NSString *const DXVersionsChanged;
 @property(nonatomic, readonly) BOOL installed;
 @property(nonatomic, readonly) NSString *gameDir, *dxDir, *modsDir;
 @property(nonatomic) BOOL shared;
++ (void)isolateAll;                     // «Отдельные папки»: каждой сборке своя, общие файлы копируются
 @property(nonatomic, readonly) NSString *profile;         // SAFE, BALANCED, EXTREME
 @property(nonatomic, readonly) NSArray<NSString *> *patches;
 @property(nonatomic, readonly) NSString *renderer;        // с учётом настроек лаунчера
@@ -66,6 +67,10 @@ NSString *DXInstallMetaLoader(NSString *loader, NSString *mc, NSString *version,
 NSString *DXInstallerUrl(NSString *loader, NSString *mc, NSString *version);
 // Файлы, которые должен создать установщик Forge/NeoForge (пути внутри libraries). nil: файл установщика повреждён.
 NSArray<NSString *> *DXInstallerOutputs(NSString *jar);
+// Скачивает всё, что установщик качал бы сам, и проверяет SHA-1. *offline: установщик обойдётся без интернета.
+// network = NO: только проверить; если чего-то не хватает, *needsNetwork = YES.
+BOOL DXPrepareInstaller(NSString *jar, BOOL network, void (^progress)(NSInteger done, NSInteger total), BOOL *offline, BOOL *needsNetwork, NSError **error);
+extern BOOL DXInstallerOffline;         // запущенному установщику интернет не нужен
 BOOL DXOutputsReady(NSArray<NSString *> *outputs);
 NSString *DXExpectedVersionId(NSString *loader, NSString *mc, NSString *version);
 NSString *DXDownloadInstaller(NSString *loader, NSString *mc, NSString *version, NSError **error);

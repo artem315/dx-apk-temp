@@ -25,4 +25,6 @@ long long DXNum(id object, NSString *key);
 id DXReadJSON(NSString *path);
 BOOL DXWriteJSON(id object, NSString *path);
 // Путь внутри папки root или nil, если rel пытается выйти наружу.
+// Задания по 6 сразу; первая ошибка останавливает остальные.
+BOOL DXFetchAll(NSArray<BOOL (^)(NSError **)> *jobs, void (^progress)(NSInteger done), NSError **error);
 NSString *DXSafePath(NSString *root, NSString *rel);

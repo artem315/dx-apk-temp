@@ -174,6 +174,7 @@ BOOL DXInstallLoader(DXInstance *instance, NSString *loader, NSString *mc, NSStr
         [instance setDx:mc key:@"mc"];
         [instance setDx:outputs key:@"outputs"];
         [instance setDx:jar key:@"installer"];
+        [instance setDx:nil key:@"offline"];
         [instance setDx:jar ? loader : nil key:@"installerLoader"];
         instance.versionId = expected;
     });
@@ -205,7 +206,10 @@ static void DXFinishInstaller(DXInstance *i) {
         outputs = DXInstallerOutputs([i.dxDir stringByAppendingPathComponent:jar]);
         [i setDx:outputs key:@"outputs"];
     }
-    if (!DXOutputsReady(outputs)) return;
+    if (!DXOutputsReady(outputs)) {
+        [i setDx:nil key:@"offline"];       // проверить файлы заново
+        return;
+    }
     [fm removeItemAtPath:[i.dxDir stringByAppendingPathComponent:jar] error:nil];
     [i setDx:nil key:@"installer"];
     [i setDx:nil key:@"installerLoader"];
@@ -269,11 +273,52 @@ static BOOL DXRepairLoader(DXInstance *i) {
     return YES;
 }
 
+static void DXPrepare(DXInstance *i, NSString *path, BOOL network);
+
+static void DXPrepareOnline(DXInstance *i, NSString *path) {
+    if (DXAskVPNOff(^{ DXPrepareOnline(i, path); })) return;
+    DXPrepare(i, path, YES);
+}
+
+// Всё нужное установщику скачивает лаунчер: VPN отключается один раз, до JIT.
+static void DXPrepare(DXInstance *i, NSString *path, BOOL network) {
+    UIAlertController *wait = [UIAlertController alertControllerWithTitle:DXLoaderName([i dx:@"installerLoader"])
+        message:DXS(network ? @"dx_installer_files" : @"dx_loading") preferredStyle:UIAlertControllerStyleAlert];
+    [DXTopVC() presentViewController:wait animated:YES completion:nil];
+    UIApplication.sharedApplication.idleTimerDisabled = YES;
+    DXBackgroundRun(^{
+        BOOL offline = NO, needsNetwork = NO;
+        NSError *error = nil;
+        BOOL ok = DXPrepareInstaller(path, network, ^(NSInteger done, NSInteger total) {
+            DXMainRun(^{ wait.message = [NSString stringWithFormat:@"%@\n%ld / %ld", DXS(@"dx_installer_files"), (long)done, (long)total]; });
+        }, &offline, &needsNetwork, &error);
+        NSString *reason = error.localizedDescription ?: DXS(@"dx_err_network");
+        DXMainRun(^{
+            UIApplication.sharedApplication.idleTimerDisabled = NO;
+            [wait dismissViewControllerAnimated:YES completion:^{
+                if (ok) {
+                    [i setDx:@(offline) key:@"offline"];
+                    DXRunInstaller(i);
+                } else if (needsNetwork) {
+                    DXPrepareOnline(i, path);
+                } else {
+                    DXConfirm(DXS(@"dx_error"), DXS(@"dx_installer_files_failed", reason), DXS(@"dx_versions_retry"), ^{ DXPrepareOnline(i, path); });
+                }
+            }];
+        });
+    });
+}
+
 void DXRunInstaller(DXInstance *i) {
     if (DXStopWithoutJIT()) return;
     NSString *jar = [i dx:@"installer"];
     NSString *path = [i.dxDir stringByAppendingPathComponent:jar ?: @""];
     if (!jar.length || ![fm fileExistsAtPath:path]) return;
+    if (![i dx:@"offline"]) {
+        DXPrepare(i, path, NO);
+        return;
+    }
+    DXInstallerOffline = [[i dx:@"offline"] boolValue];
     // Установщику нужен launcher_profiles.json в папке игры.
     NSString *profiles = [NSString stringWithFormat:@"%s/launcher_profiles.json", getenv("GAME_DIR")];
     if (![fm fileExistsAtPath:profiles]) DXWriteJSON(@{@"profiles": @{}}, profiles);
@@ -395,6 +440,7 @@ static NSString *DXVersionTitle(DXInstance *i) {
 
 - (void)viewDidLoad {
     self.bottomInset = 110;
+    [DXInstance isolateAll];
     [super viewDidLoad];
     self.title = @"DX LAUNCHER";
     [self buildPlayPanel];
@@ -972,10 +1018,28 @@ static NSString *DXVersionTitle(DXInstance *i) {
         DXVersionPage *page = [DXVersionPage new];
         page.selected = i.versionId;
         page.done = ^(NSString *version) {
-            [i setDx:nil key:@"installer"];
-            [i setDx:nil key:@"mc"];
-            i.versionId = version;
-            [weak rebuild];
+            void (^change)(void) = ^{
+                [i setDx:nil key:@"installer"];
+                [i setDx:nil key:@"mc"];
+                [i setDx:nil key:@"outputs"];
+                i.versionId = version;
+                [weak rebuild];
+            };
+            BOOL mods = NO;
+            for (NSString *f in [fm contentsOfDirectoryAtPath:i.modsDir error:nil]) if ([f.lowercaseString containsString:@".jar"]) mods = YES;
+            if (!mods || [version isEqualToString:i.versionId]) {
+                change();
+                return;
+            }
+            // Моды от одной версии обычно ломают другую.
+            UIAlertController *ask = [UIAlertController alertControllerWithTitle:DXS(@"dx_isolate_ask") message:DXS(@"dx_isolate_ask_text", version) preferredStyle:UIAlertControllerStyleAlert];
+            [ask addAction:[UIAlertAction actionWithTitle:DXS(@"dx_isolate_ask_new") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                [DXInstance create:[@"Minecraft " stringByAppendingString:version] version:version icon:nil];
+                [weak.navigationController popToRootViewControllerAnimated:YES];
+            }]];
+            [ask addAction:[UIAlertAction actionWithTitle:DXS(@"dx_isolate_ask_here") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { change(); }]];
+            [ask addAction:[UIAlertAction actionWithTitle:DXS(@"dx_cancel") style:UIAlertActionStyleCancel handler:nil]];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.6 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [DXTopVC() presentViewController:ask animated:YES completion:nil]; });
         };
         [weak open:page];
     }];
@@ -993,7 +1057,8 @@ static NSString *DXVersionTitle(DXInstance *i) {
     }];
     [self controls:DXS(@"dx_instance_controls") key:@"defaultTouchCtrl" folder:@"controlmap" in:game];
     [self controls:DXS(@"dx_instance_gamepad") key:@"defaultGamepadCtrl" folder:@"controlmap/gamepads" in:game];
-    [self toggle:DXS(@"dx_instance_shared") desc:DXS(@"dx_instance_shared_desc") on:i.shared in:game change:^(BOOL on) { i.shared = on; }];
+    if (!i.shared) [self dim:DXS(@"dx_instance_folder", [i value:@"gameDir"]) in:game];
+    if (!getPrefBool(@"general.dx_isolate")) [self toggle:DXS(@"dx_instance_shared") desc:DXS(@"dx_instance_shared_desc") on:i.shared in:game change:^(BOOL on) { i.shared = on; }];
 
     [self section:DXS(@"dx_instance_java")];
     DXCard *java = [self card];

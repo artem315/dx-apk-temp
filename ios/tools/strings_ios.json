@@ -147,5 +147,15 @@
 "dx_vpn_on_yes": ["Да, включил(а)", "Yes, it is on"],
 "dx_vpn_on_skip": ["Продолжить без него", "Continue without it"],
 "dx_installer_broken": ["Скачанный установщик повреждён. Попробуйте ещё раз.", "The downloaded installer is damaged. Please try again."],
-"dx_installer_unfinished": ["Прошлая установка не закончилась, части файлов не хватает. Нужно запустить установщик ещё раз и дождаться сообщения об успешной установке.", "The previous installation did not finish and some files are missing. Run the installer again and wait for its success message."]
+"dx_installer_unfinished": ["Прошлая установка не закончилась, части файлов не хватает. Нужно запустить установщик ещё раз и дождаться сообщения об успешной установке.", "The previous installation did not finish and some files are missing. Run the installer again and wait for its success message."],
+"dx_installer_files": ["Скачиваю файлы для установщика. Не сворачивайте лаунчер.", "Downloading the installer files. Keep the launcher open."],
+"dx_installer_files_failed": ["Не все файлы скачались: %1$s\n\nУже скачанное сохранено, повтор продолжит с этого места.", "Some files were not downloaded: %1$s\n\nFinished files are kept, a retry continues from there."],
+"dx_isolate_section": ["Сборки", "Instances"],
+"dx_isolate": ["Отдельные папки (Isolate instances)", "Isolate instances"],
+"dx_isolate_desc": ["У каждой сборки свои моды, миры и настройки. Сборки из общей папки получат копии её файлов, сама общая папка останется.", "Every instance has its own mods, worlds and settings. Instances from the shared folder get copies of its files, the shared folder stays."],
+"dx_isolate_ask": ["У этой сборки есть моды", "This instance has mods"],
+"dx_isolate_ask_text": ["Моды от другой версии с %1$s, скорее всего, не запустятся. Создайте отдельную сборку: у неё будет своя папка, а моды и миры этой останутся на месте.", "Mods made for another version will most likely not start with %1$s. Create a separate instance: it gets its own folder, and the mods and worlds of this one stay."],
+"dx_isolate_ask_new": ["Создать отдельную сборку", "Create a separate instance"],
+"dx_isolate_ask_here": ["Сменить версию здесь", "Change the version here"],
+"dx_instance_folder": ["Своя папка: %1$s", "Own folder: %1$s"]
 }

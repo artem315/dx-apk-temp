@@ -151,6 +151,8 @@ BOOL DXDownload(NSString *url, NSString *path, NSString *hashName, NSString *has
             d.failure = DXError(DXS(@"dx_err_cancelled"));
             break;
         }
+        // После отключения VPN сеть появляется не сразу.
+        if (attempt) [NSThread sleepForTimeInterval:attempt * 2];
         long long have = [[fm attributesOfItemAtPath:d.part error:nil] fileSize];
         if (size > 0 && have > size) {
             [fm removeItemAtPath:d.part error:nil];

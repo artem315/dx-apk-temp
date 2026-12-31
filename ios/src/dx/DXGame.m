@@ -87,6 +87,7 @@ static BOOL DXAskVPN(BOOL on, void (^done)(void)) {
     UIAlertAction *yes = [UIAlertAction actionWithTitle:DXS(on ? @"dx_vpn_on_yes" : @"dx_vpn_off_yes") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         DXBackgroundRun(^{
             for (int n = 0; n < 15 && DXVPNActive() != on; n++) usleep(200000);
+            if (!on) sleep(1);
             DXMainRun(^{
                 vpnAgain = YES;
                 done();
@@ -429,6 +430,33 @@ NSArray<NSString *> *DXJvmFlags(NSString *profile, int java, NSString *userArgs)
     NSString *dir = DXStr(self.raw, @"gameDir");
     return !dir.length || [dir isEqualToString:@"."];
 }
++ (void)isolateAll {
+    if (!getPrefBool(@"general.dx_isolate")) return;
+    NSString *common = [self absolute:@"."];
+    for (DXInstance *i in self.all) {
+        if (!i.shared) continue;
+        NSString *dir = DXStr(DXObj(i.raw, @"dx"), @"dir");
+        if (!dir.length || [dir isEqualToString:@"."]) dir = [self freeDir:i.name];
+        NSString *own = [self absolute:dir];
+        NSError *error = nil;
+        BOOL ok = [fm createDirectoryAtPath:own withIntermediateDirectories:YES attributes:nil error:&error];
+        // Копии на APFS почти не занимают места; в общей папке всё остаётся.
+        for (NSString *name in @[@"saves", @"mods", @"config", @"resourcepacks", @"shaderpacks", @"screenshots", @"options.txt", @"optionsof.txt", @"servers.dat"]) {
+            NSString *from = [common stringByAppendingPathComponent:name], *to = [own stringByAppendingPathComponent:name];
+            if (!ok || ![fm fileExistsAtPath:from] || [fm fileExistsAtPath:to]) continue;
+            ok = [fm copyItemAtPath:from toPath:to error:&error];
+            if (!ok) [fm removeItemAtPath:to error:nil];        // недокопированное: в следующий раз заново
+        }
+        if (!ok) {
+            NSLog(@"[DX] Could not separate %@: %@", i.name, error.localizedDescription);
+            continue;
+        }
+        NSLog(@"[DX] %@ now uses its own folder %@", i.name, dir);
+        [i setDx:dir key:@"dir"];
+        [i setValue:dir key:@"gameDir"];
+    }
+}
+
 - (void)setShared:(BOOL)shared {
     if (shared == self.shared) return;
     NSString *own = DXStr(DXObj(self.raw, @"dx"), @"dir") ?: [DXInstance freeDir:self.name];
@@ -586,6 +614,22 @@ NSString *DXExpectedVersionId(NSString *loader, NSString *mc, NSString *version)
     return [@"neoforge-" stringByAppendingString:version];
 }
 
+// Пути файлов из раздела data установщика: [группа:имя:версия:вариант@расширение]
+static NSArray<NSString *> *DXMavenFiles(NSDictionary *profile, NSArray<NSString *> *keys) {
+    NSMutableOrderedSet *out = [NSMutableOrderedSet new];
+    for (NSString *key in keys) {
+        NSString *v = DXStr(DXObj(DXObj(profile, @"data"), key), @"client");
+        if (![v hasPrefix:@"["] || ![v hasSuffix:@"]"]) continue;
+        NSArray *halves = [[v substringWithRange:NSMakeRange(1, v.length - 2)] componentsSeparatedByString:@"@"];
+        NSArray *c = [halves[0] componentsSeparatedByString:@":"];
+        if (c.count < 3) continue;
+        NSString *name = [[c subarrayWithRange:NSMakeRange(1, c.count - 1)] componentsJoinedByString:@"-"];
+        [out addObject:[NSString stringWithFormat:@"%@/%@/%@/%@.%@", [c[0] stringByReplacingOccurrencesOfString:@"." withString:@"/"],
+            c[1], c[2], name, halves.count > 1 ? halves[1] : @"jar"]];
+    }
+    return out.array;
+}
+
 NSArray<NSString *> *DXInstallerOutputs(NSString *jar) {
     UZKArchive *zip = [[UZKArchive alloc] initWithPath:jar error:nil];
     NSData *raw = [zip extractDataFromFile:@"install_profile.json" error:nil];
@@ -598,19 +642,118 @@ NSArray<NSString *> *DXInstallerOutputs(NSString *jar) {
         NSArray *sides = DXArr(p, @"sides");
         if (sides && ![sides containsObject:@"client"]) continue;
         NSString *args = [DXArr(p, @"args") ?: @[] componentsJoinedByString:@" "];
-        for (NSString *key in data) {
-            // [группа:имя:версия:вариант@расширение]
-            NSString *v = DXStr(DXObj(data, key), @"client");
-            if (![v hasPrefix:@"["] || ![v hasSuffix:@"]"] || ![args containsString:[NSString stringWithFormat:@"{%@}", key]]) continue;
-            NSArray *halves = [[v substringWithRange:NSMakeRange(1, v.length - 2)] componentsSeparatedByString:@"@"];
-            NSArray *c = [halves[0] componentsSeparatedByString:@":"];
-            if (c.count < 3) continue;
-            NSString *name = [[c subarrayWithRange:NSMakeRange(1, c.count - 1)] componentsJoinedByString:@"-"];
-            [out addObject:[NSString stringWithFormat:@"%@/%@/%@/%@.%@", [c[0] stringByReplacingOccurrencesOfString:@"." withString:@"/"],
-                c[1], c[2], name, halves.count > 1 ? halves[1] : @"jar"]];
-        }
+        for (NSString *key in data)
+            if ([args containsString:[NSString stringWithFormat:@"{%@}", key]]) [out addObjectsFromArray:DXMavenFiles(profile, @[key])];
     }
     return out.array;
+}
+
+static id DXZipJSON(UZKArchive *zip, NSString *name) {
+    NSData *raw = [zip extractDataFromFile:name error:nil];
+    id json = raw ? [NSJSONSerialization JSONObjectWithData:raw options:NSJSONReadingMutableContainers error:nil] : nil;
+    return [json isKindOfClass:NSDictionary.class] ? json : nil;
+}
+
+BOOL DXInstallerOffline;
+
+BOOL DXPrepareInstaller(NSString *jar, BOOL network, void (^progress)(NSInteger, NSInteger), BOOL *offline, BOOL *needsNetwork, NSError **error) {
+    *offline = *needsNetwork = NO;
+    UZKArchive *zip = [[UZKArchive alloc] initWithPath:jar error:nil];
+    NSMutableDictionary *profile = DXZipJSON(zip, @"install_profile.json");
+    NSString *mc = DXStr(profile, @"minecraft"), *file = DXStr(profile, @"json");
+    NSDictionary *version = file ? DXZipJSON(zip, [file hasPrefix:@"/"] ? [file substringFromIndex:1] : file) : nil;
+    if (!mc.length || !version) return YES;         // установщики до 1.12: качают сами
+
+    // Описание версии Minecraft
+    NSString *jsonPath = DXVersionJsonPath(mc);
+    NSDictionary *game = DXReadJSON(jsonPath);
+    if (!DXObj(DXObj(game, @"downloads"), @"client")) {
+        if (!network) {
+            *needsNetwork = YES;
+            return NO;
+        }
+        NSArray *list = DXRemoteVersions();
+        if (!list.count) {
+            id manifest = DXFetchJSON(@"https://piston-meta.mojang.com/mc/game/version_manifest_v2.json", nil, error);
+            list = DXArr(manifest, @"versions");
+            if (!list) return NO;
+        }
+        NSDictionary *entry;
+        for (NSDictionary *v in list) if ([DXStr(v, @"id") isEqualToString:mc]) entry = v;
+        if (!DXDownload(DXStr(entry, @"url"), jsonPath, @"sha1", DXStr(entry, @"sha1"), 0, nil, nil, error)) return NO;
+        game = DXReadJSON(jsonPath);
+    }
+
+    NSString *root = [NSString stringWithFormat:@"%s/libraries", getenv("GAME_DIR")];
+    NSMutableDictionary<NSString *, NSDictionary *> *files = [NSMutableDictionary new];
+    for (NSArray *libs in @[DXArr(profile, @"libraries") ?: @[], DXArr(version, @"libraries") ?: @[]]) {
+        for (NSDictionary *lib in libs) {
+            NSDictionary *a = DXObj(DXObj(lib, @"downloads"), @"artifact");
+            NSString *path = DXStr(a, @"path");
+            // Пустой адрес: файл лежит внутри установщика.
+            NSString *target = path.length && DXStr(a, @"url").length ? DXSafePath(root, path) : nil;
+            if (target) files[target] = a;
+        }
+    }
+    NSDictionary *client = DXObj(DXObj(game, @"downloads"), @"client");
+    if (client) files[[jsonPath.stringByDeletingPathExtension stringByAppendingString:@".jar"]] = client;
+
+    // Таблицы имён Mojang установщик скачивает каждый раз заново: качаем сами, а этот шаг убираем из своей копии установщика.
+    NSMutableArray *steps = [NSMutableArray new];
+    BOOL mojmaps = NO;
+    for (NSDictionary *p in DXArr(profile, @"processors")) {
+        if ([p isKindOfClass:NSDictionary.class] && [DXArr(p, @"args") containsObject:@"DOWNLOAD_MOJMAPS"]) mojmaps = YES;
+        else [steps addObject:p];
+    }
+    NSString *mapsPath;
+    for (NSString *f in DXMavenFiles(profile, @[@"MOJMAPS"])) mapsPath = DXSafePath(root, f);
+    NSDictionary *maps = DXObj(DXObj(game, @"downloads"), @"client_mappings");
+    if (mapsPath && maps) {
+        files[mapsPath] = maps;
+    } else if (mojmaps) {
+        mojmaps = NO;
+        steps = nil;
+    }
+
+    NSMutableArray<BOOL (^)(NSError **)> *jobs = [NSMutableArray new];
+    for (NSString *path in files) {
+        NSDictionary *f = files[path];
+        NSString *sha = DXStr(f, @"sha1"), *url = DXStr(f, @"url");
+        long long size = DXNum(f, @"size");
+        if (sha.length && [fm fileExistsAtPath:path] && [DXHashFile(path, @"sha1") caseInsensitiveCompare:sha] == NSOrderedSame) continue;
+        [jobs addObject:^BOOL(NSError **e) { return DXDownload(url, path, @"sha1", sha, size, nil, nil, e); }];
+    }
+    NSLog(@"[DX] Installer files: %lu, to download: %lu", (unsigned long)files.count, (unsigned long)jobs.count);
+    if (jobs.count && !network) {
+        *needsNetwork = YES;
+        return NO;
+    }
+    NSInteger total = jobs.count;
+    if (total && !DXFetchAll(jobs, ^(NSInteger done) { progress(done, total); }, error)) return NO;
+    if (!steps) return YES;
+
+    if (mojmaps) {
+        NSString *copy = [jar stringByAppendingString:@".tmp"];
+        [fm removeItemAtPath:copy error:nil];
+        profile[@"processors"] = steps;
+        NSData *raw = [NSJSONSerialization dataWithJSONObject:profile options:0 error:nil];
+        NSUInteger entries = [zip listFilenames:nil].count;
+        BOOL ok = raw && [fm copyItemAtPath:jar toPath:copy error:nil];
+        if (ok) {
+            UZKArchive *edited = [[UZKArchive alloc] initWithPath:copy error:nil];
+            ok = [edited writeData:raw filePath:@"install_profile.json" error:nil];
+        }
+        UZKArchive *check = ok ? [[UZKArchive alloc] initWithPath:copy error:nil] : nil;
+        ok = ok && [check listFilenames:nil].count == entries && DXArr(DXZipJSON(check, @"install_profile.json"), @"processors").count == steps.count
+            && [check checkDataIntegrity] && [fm removeItemAtPath:jar error:nil] && [fm moveItemAtPath:copy toPath:jar error:nil];
+        [fm removeItemAtPath:copy error:nil];
+        if (!ok) {
+            NSLog(@"[DX] Installer copy was not changed, it will use the network");
+            return YES;
+        }
+    }
+    *offline = YES;
+    return YES;
 }
 
 BOOL DXOutputsReady(NSArray<NSString *> *outputs) {

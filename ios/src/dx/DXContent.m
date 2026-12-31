@@ -411,7 +411,7 @@ NSInteger DXUnzip(NSString *zip, NSString *prefix, NSString *dir, BOOL (^cancell
 @implementation DXModpackResult
 @end
 
-static BOOL DXFetchAll(NSArray<BOOL (^)(NSError **)> *jobs, void (^progress)(NSInteger done), NSError **error) {
+BOOL DXFetchAll(NSArray<BOOL (^)(NSError **)> *jobs, void (^progress)(NSInteger done), NSError **error) {
     __block NSError *failure;
     __block NSInteger done = 0;
     NSObject *lock = [NSObject new];

@@ -66,6 +66,13 @@ static NSString *DXPrefText(NSString *kind, NSString *key) {
     [self toggle:DXS(@"dx_feature_optimizer") desc:DXS(@"dx_feature_optimizer_desc") on:getPrefBool(@"general.dx_perf") in:c change:^(BOOL on) { setPrefBool(@"general.dx_perf", on); }];
     [self toggle:DXS(@"dx_feature_jar_optimizer") desc:DXS(@"dx_feature_jar_optimizer_desc") on:getPrefBool(@"general.dx_optimizer") in:c change:^(BOOL on) { setPrefBool(@"general.dx_optimizer", on); }];
 
+    [self section:DXS(@"dx_isolate_section")];
+    c = [self card];
+    [self toggle:DXS(@"dx_isolate") desc:DXS(@"dx_isolate_desc") on:getPrefBool(@"general.dx_isolate") in:c change:^(BOOL on) {
+        setPrefBool(@"general.dx_isolate", on);
+        [DXInstance isolateAll];
+    }];
+
     [self section:DXS(@"dx_set_video")];
     c = [self card];
     [self choice:DXS(@"dx_set_default_renderer") value:DXRendererName(getPrefObject(@"video.renderer") ?: @"auto") in:c tap:^{

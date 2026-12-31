@@ -33,7 +33,7 @@ index 08004e6..93d4279 100644
    "-framework UIKit"
    "-framework UniformTypeIdentifiers"
 diff --git a/Natives/JavaGUIViewController.m b/Natives/JavaGUIViewController.m
-index f4e1195..3c29460 100644
+index f4e1195..a5205c2 100644
 --- a/Natives/JavaGUIViewController.m
 +++ b/Natives/JavaGUIViewController.m
 @@ -9,6 +9,7 @@
@@ -48,10 +48,10 @@ index f4e1195..3c29460 100644
      AWTInputBridge_nativeSendData(EVENT_TYPE_KEY, ' ', keycode, 0, 0);
  }
  
-+// Установщик скачивает библиотеки сам: до этого надо отключить VPN, который был нужен для JIT.
++// Старые установщики скачивают библиотеки сами: до этого надо отключить VPN, который был нужен для JIT.
 +// Пока отладчик подключён, VPN трогать нельзя.
 +static void DXInstallerEnter(void) {
-+    if (!JIT26IsLikelyDebuggerKeepAttached() && DXAskVPNOff(^{ DXInstallerEnter(); })) return;
++    if (!DXInstallerOffline && !JIT26IsLikelyDebuggerKeepAttached() && DXAskVPNOff(^{ DXInstallerEnter(); })) return;
 +    AWTInputBridge_sendKey('\n');
 +}
 +
@@ -260,14 +260,15 @@ index 2d53376..68e6a6c 100644
      if (self.preferredDisplayMode == 0 || self.displayMode != UISplitViewControllerDisplayModeSecondaryOnly) {
          if(!getPrefBool(@"general.hidden_sidebar")) {
 diff --git a/Natives/PLPreferences.m b/Natives/PLPreferences.m
-index 9b41761..cc8938b 100644
+index 9b41761..40badb4 100644
 --- a/Natives/PLPreferences.m
 +++ b/Natives/PLPreferences.m
-@@ -16,6 +16,11 @@
+@@ -16,6 +16,12 @@
              @"check_sha": @YES,
              @"cosmetica": @NO,
              @"dx_optimizer": @YES,
 +            @"dx_perf": @YES,
++            @"dx_isolate": @YES,
 +            @"dx_packs_url": @"",
 +            @"dx_packs_key": @"",
 +            @"dx_packs_http": @NO,
