@@ -1,3 +1,5 @@
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <os/proc.h>
 #include <sys/sysctl.h>
 
@@ -54,6 +56,67 @@ NSArray<NSDictionary *> *DXRemoteVersions(void) {
     for (NSDictionary *v in remoteVersionList.copy) if (DXStr(v, @"url")) [list addObject:v];
     return list;
 }
+
+#pragma mark - VPN для JIT
+
+BOOL DXVPNActive(void) {
+    struct ifaddrs *list = NULL;
+    BOOL found = NO;
+    if (getifaddrs(&list)) return NO;
+    // У служебных туннелей iOS есть только IPv6, у VPN-приложений есть и IPv4.
+    for (struct ifaddrs *i = list; i; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !(i->ifa_flags & IFF_UP)) continue;
+        if (!strncmp(i->ifa_name, "utun", 4) || !strncmp(i->ifa_name, "ipsec", 5) || !strncmp(i->ifa_name, "ppp", 3)) found = YES;
+    }
+    freeifaddrs(list);
+    return found;
+}
+
+static BOOL vpnSkip, vpnAgain;
+
+static BOOL DXAskVPN(BOOL on, void (^done)(void)) {
+    if (DXVPNActive() == on || vpnSkip) {
+        vpnSkip = vpnAgain = NO;
+        return NO;
+    }
+    NSString *title = DXS(on ? (vpnAgain ? @"dx_vpn_on_again" : @"dx_vpn_on") : (vpnAgain ? @"dx_vpn_off_again" : @"dx_vpn_off"));
+    NSString *message = DXS(on ? @"dx_vpn_on_text" : @"dx_vpn_off_text");
+    if (!on && JIT26IsLikelyDebuggerKeepAttached()) message = [message stringByAppendingFormat:@"\n\n%@", DXS(@"dx_vpn_off_restart")];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertAction *yes = [UIAlertAction actionWithTitle:DXS(on ? @"dx_vpn_on_yes" : @"dx_vpn_off_yes") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        DXBackgroundRun(^{
+            for (int n = 0; n < 15 && DXVPNActive() != on; n++) usleep(200000);
+            DXMainRun(^{
+                vpnAgain = YES;
+                done();
+            });
+        });
+    }];
+    [alert addAction:yes];
+    [alert addAction:[UIAlertAction actionWithTitle:DXS(on ? @"dx_vpn_on_skip" : @"dx_vpn_off_skip") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        vpnSkip = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), done);
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:DXS(@"dx_cancel") style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) { vpnAgain = NO; }]];
+    alert.preferredAction = yes;
+    [DXTopVC() presentViewController:alert animated:YES completion:nil];
+    return YES;
+}
+
+BOOL DXAskVPNOff(void (^done)(void)) { return DXAskVPN(NO, done); }
+
+BOOL DXAskVPNOn(void (^done)(void)) {
+    if (isJITEnabled(false) || getPrefBool(@"debug.debug_skip_wait_jit") || getEntitlementValue(@"jb.pmap_cs.custom_trust")
+        || getenv("SIMULATOR_DEVICE_NAME") || NSProcessInfo.processInfo.macCatalystApp) return NO;
+    return DXAskVPN(YES, done);
+}
+
+void DXDownloadFinished(void) {
+    DXInstance *i = DXInstance.selected;
+    [i setDx:i.versionId key:@"ready"];
+}
+
+#pragma mark - Список версий
 
 static BOOL versionsLoading;
 static NSString *versionsError;

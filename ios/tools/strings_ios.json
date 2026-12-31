@@ -134,5 +134,16 @@
 "dx_jit_blocked_data": ["Если перед этим придётся удалить лаунчер, сначала сохраните папку DX Launcher из приложения «Файлы»: удаление сотрёт миры и сборки.", "If you have to delete the launcher first, save the DX Launcher folder from the Files app: deleting removes worlds and instances."],
 "dx_versions_offline": ["Не удалось загрузить список версий. Проверьте интернет и VPN. Установленные версии доступны.", "Could not load the version list. Check the internet and VPN. Installed versions are available."],
 "dx_versions_offline_cached": ["Не удалось обновить список: показан сохранённый.", "Could not refresh the list: showing the saved one."],
-"dx_versions_retry": ["Повторить", "Try again"]
+"dx_versions_retry": ["Повторить", "Try again"],
+"dx_vpn_off": ["Вы отключили Clash Mi?", "Did you turn off Clash Mi?"],
+"dx_vpn_off_again": ["VPN ещё включён", "The VPN is still on"],
+"dx_vpn_off_text": ["Сейчас начнётся скачивание, а включённый Clash Mi (или другой VPN для JIT) ему мешает. Откройте Clash Mi, отключите его, вернитесь сюда и нажмите «Да».", "The download is about to start, and Clash Mi (or another VPN for JIT) gets in its way. Open Clash Mi, turn it off, come back and tap Yes."],
+"dx_vpn_off_restart": ["Лаунчер сейчас подключён к StikDebug. После скачивания полностью закройте лаунчер и откройте его снова.", "The launcher is attached to StikDebug now. After the download, close the launcher completely and open it again."],
+"dx_vpn_off_yes": ["Да, отключил(а)", "Yes, it is off"],
+"dx_vpn_off_skip": ["Скачать, не отключая", "Download anyway"],
+"dx_vpn_on": ["Включите Clash Mi обратно", "Turn Clash Mi back on"],
+"dx_vpn_on_again": ["VPN ещё не включён", "The VPN is still off"],
+"dx_vpn_on_text": ["Теперь нужен JIT, а StikDebug не включит его без Clash Mi (или LocalDevVPN). Включите его, вернитесь сюда и нажмите «Да».", "Now JIT is needed, and StikDebug cannot enable it without Clash Mi (or LocalDevVPN). Turn it on, come back and tap Yes."],
+"dx_vpn_on_yes": ["Да, включил(а)", "Yes, it is on"],
+"dx_vpn_on_skip": ["Продолжить без него", "Continue without it"]
 }

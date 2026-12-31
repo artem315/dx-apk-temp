@@ -296,6 +296,8 @@ static NSArray *DXSorts(void) { return @[@"relevance", @"downloads", @"follows",
 }
 
 - (void)install:(NSDictionary *)version curse:(BOOL)curse {
+    __weak typeof(self) again = self;
+    if (DXAskVPNOff(^{ [again install:version curse:curse]; })) return;
     self.status = DXS(@"dx_mods_installing");
     [self rebuild];
     DXModStore *store = [[DXModStore alloc] initWithInstance:self.instance];
@@ -429,6 +431,8 @@ static NSArray *DXSorts(void) { return @[@"relevance", @"downloads", @"follows",
 
 - (void)install:(NSString *(^)(NSError **))fetch title:(NSString *)title {
     if (self.busy) return;
+    __weak typeof(self) again = self;
+    if (DXAskVPNOff(^{ [again install:fetch title:title]; })) return;
     self.busy = YES;
     self.progressText = DXS(@"dx_modpack_progress_download");
     [self rebuild];

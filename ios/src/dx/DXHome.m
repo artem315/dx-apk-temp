@@ -264,6 +264,7 @@ void DXPlay(void) {
         DXShowAccounts(nil, ^{ dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ DXPlay(); }); });
         return;
     }
+    if (![[i dx:@"ready"] isEqual:i.versionId] && DXAskVPNOff(^{ DXPlay(); })) return;
     DXStart();
 }
 
@@ -711,6 +712,7 @@ static NSString *DXVersionTitle(DXInstance *i) {
 
 - (void)pickLoader:(NSString *)loader mc:(NSString *)mc {
     __weak typeof(self) weak = self;
+    if (DXAskVPNOff(^{ [weak pickLoader:loader mc:mc]; })) return;
     UIAlertController *wait = [UIAlertController alertControllerWithTitle:DXLoaderName(loader) message:DXS(@"dx_loading") preferredStyle:UIAlertControllerStyleAlert];
     [DXTopVC() presentViewController:wait animated:YES completion:nil];
     DXBackgroundRun(^{
@@ -773,6 +775,13 @@ static NSString *DXVersionTitle(DXInstance *i) {
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(versionsChanged) name:DXVersionsChanged object:nil];
 }
 
+- (void)retry {
+    __weak typeof(self) weak = self;
+    if (DXAskVPNOff(^{ [weak retry]; })) return;
+    DXLoadVersions(nil);
+    [self rebuild];
+}
+
 - (void)versionsChanged {
     if (self.incomplete) [self rebuild];
 }
@@ -820,10 +829,7 @@ static NSString *DXVersionTitle(DXInstance *i) {
         } else {
             [self dim:DXS(have ? @"dx_versions_offline_cached" : @"dx_versions_offline") in:c];
             if (DXVersionsError()) [self dim:DXVersionsError() in:c];
-            [self button:DXS(@"dx_versions_retry") in:c tap:^{
-                DXLoadVersions(nil);
-                [weak rebuild];
-            }];
+            [self button:DXS(@"dx_versions_retry") in:c tap:^{ [weak retry]; }];
         }
         if (!have) return;
     }

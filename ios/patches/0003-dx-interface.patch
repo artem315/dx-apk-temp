@@ -32,6 +32,41 @@ index 08004e6..93d4279 100644
    "-framework QuartzCore"
    "-framework UIKit"
    "-framework UniformTypeIdentifiers"
+diff --git a/Natives/JavaGUIViewController.m b/Natives/JavaGUIViewController.m
+index f4e1195..3c29460 100644
+--- a/Natives/JavaGUIViewController.m
++++ b/Natives/JavaGUIViewController.m
+@@ -9,6 +9,7 @@
+ #import "ios_uikit_bridge.h"
+ #include "glfw_keycodes.h"
+ #include "utils.h"
++#import "dx/DXGame.h"
+ 
+ #define SPECIALBTN_LOGOUTPUT -100
+ 
+@@ -52,6 +53,13 @@ void AWTInputBridge_sendKey(int keycode) {
+     AWTInputBridge_nativeSendData(EVENT_TYPE_KEY, ' ', keycode, 0, 0);
+ }
+ 
++// Установщик скачивает библиотеки сам: до этого надо отключить VPN, который был нужен для JIT.
++// Пока отладчик подключён, VPN трогать нельзя.
++static void DXInstallerEnter(void) {
++    if (!JIT26IsLikelyDebuggerKeepAttached() && DXAskVPNOff(^{ DXInstallerEnter(); })) return;
++    AWTInputBridge_sendKey('\n');
++}
++
+ @interface SurfaceView() {
+     JNIEnv *surfaceJNIEnv;
+     jclass class_CTCScreen;
+@@ -107,7 +115,7 @@ void AWTInputBridge_sendKey(int keycode) {
+         shouldHitEnterAfterWindowShown = NO;
+         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^(void){
+             // Auto hit Enter to install immediately
+-            AWTInputBridge_sendKey('\n');
++            DXInstallerEnter();
+         });
+     }
+ }
 diff --git a/Natives/JavaLauncher.m b/Natives/JavaLauncher.m
 index 1d0e06f..628774c 100644
 --- a/Natives/JavaLauncher.m
@@ -126,7 +161,7 @@ index 1d0e06f..628774c 100644
      // On iOS 26, use mirror mapped JIT by default
      if (@available(iOS 26.0, *)) {
 diff --git a/Natives/LauncherNavigationController.m b/Natives/LauncherNavigationController.m
-index eee30d9..5106c06 100644
+index eee30d9..2c58a23 100644
 --- a/Natives/LauncherNavigationController.m
 +++ b/Natives/LauncherNavigationController.m
 @@ -17,6 +17,7 @@
@@ -160,6 +195,22 @@ index eee30d9..5106c06 100644
  }
  
  // Invoked by: startup, instance change event
+@@ -384,6 +377,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+         self.progressViewMain.observedProgress = nil;
+         if (self.task.metadata) {
+             __block NSDictionary *metadata = self.task.metadata;
++            DXDownloadFinished();
+             [self invokeAfterJITEnabled:^{
+                 UIKit_launchMinecraftSurfaceVC(self.view.window, metadata);
+             }];
+@@ -423,6 +417,7 @@ static void *ProgressObserverContext = &ProgressObserverContext;
+ }
+ 
+ - (void)invokeAfterJITEnabled:(void(^)(void))handler {
++    if (DXAskVPNOn(^{ [self invokeAfterJITEnabled:handler]; })) return;
+     localVersionList = remoteVersionList = nil;
+     BOOL hasTrollStoreJIT = getEntitlementValue(@"jb.pmap_cs.custom_trust");
+     BOOL isLiveContainer = getenv("LC_HOME_PATH") != NULL;
 diff --git a/Natives/LauncherSplitViewController.m b/Natives/LauncherSplitViewController.m
 index 2d53376..68e6a6c 100644
 --- a/Natives/LauncherSplitViewController.m

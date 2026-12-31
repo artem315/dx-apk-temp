@@ -451,6 +451,8 @@ static NSString *DXCopyPack(NSString *from, NSString *to, NSError **error) {
 
 // Новая сборка под пак на GLSL 1.30+: Fabric, Sodium, Iris, MobileGlues.
 - (void)createFor:(NSString *)pack {
+    __weak typeof(self) again = self;
+    if (DXAskVPNOff(^{ [again createFor:pack]; })) return;
     self.busy = YES;
     self.step = nil;
     [self rebuild];

@@ -208,6 +208,8 @@ static NSString *DXPackInstanceName(NSDictionary *pack) { return [@"pack: " stri
         DXAlert(nil, DXS(@"dx_packs_wait"));
         return;
     }
+    __weak typeof(self) again = self;
+    if (DXAskVPNOff(^{ [again install:pack]; })) return;
     self.busyId = self.statusId = pack[@"id"];
     self.cancel = NO;
     [self show:DXS(@"dx_packs_loading") value:0];

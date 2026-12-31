@@ -51,6 +51,12 @@ NSArray<NSDictionary *> *DXRemoteVersions(void);
 // Список версий Mojang: сначала сохранённый, потом свежий из сети. done приходит в главном потоке, когда списком можно пользоваться.
 void DXLoadVersions(void (^done)(void));
 BOOL DXVersionsLoading(void);
+// VPN для JIT (Clash Mi, LocalDevVPN, WireGuard) мешает скачивать, но без него StikDebug не включит JIT.
+// YES: показано окно, done придёт после ответа и должен повторить действие. NO: можно продолжать сразу.
+BOOL DXVPNActive(void);
+BOOL DXAskVPNOff(void (^done)(void));
+BOOL DXAskVPNOn(void (^done)(void));
+void DXDownloadFinished(void);          // файлы выбранной сборки скачаны и проверены
 NSString *DXVersionsError(void);        // nil, если последняя загрузка удалась
 NSString *DXVersionJsonPath(NSString *versionId);
 
