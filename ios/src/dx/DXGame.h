@@ -90,5 +90,6 @@ int DXLaunchXmx(int fallback);
 int DXLaunchXms(int xmx);
 NSString *DXLaunchUserArgs(void);
 NSString *DXLaunchAgent(NSDictionary *version, NSString *gameDir, NSString *renderer);
+BOOL DXRunsOnJava17(NSString *mainClass);
 void DXLaunchFlags(NSDictionary *version, NSString *gameDir, NSString *renderer, NSString *javaHome, int xmx, int *argc, const char **argv);
 void DXLaunchOptions(NSString *gameDir);

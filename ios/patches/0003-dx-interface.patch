@@ -297,7 +297,7 @@ index f4e1195..4727f78 100644
  
  - (void)showErrorMessage:(NSString *)message {
 diff --git a/Natives/JavaLauncher.m b/Natives/JavaLauncher.m
-index 1d0e06f..77ddab2 100644
+index 1d0e06f..b273b88 100644
 --- a/Natives/JavaLauncher.m
 +++ b/Natives/JavaLauncher.m
 @@ -14,6 +14,7 @@
@@ -347,7 +347,7 @@ index 1d0e06f..77ddab2 100644
  int launchJVM(NSString *username, id launchTarget, int width, int height, int minVersion) {
      NSLog(@"[JavaLauncher] Beginning JVM launch");
  
-@@ -173,9 +151,12 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -173,12 +151,17 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
      }
  
      BOOL launchJar = NO;
@@ -360,7 +360,12 @@ index 1d0e06f..77ddab2 100644
      if ([launchTarget isKindOfClass:NSDictionary.class]) {
          // Get preferred Java version from current profile
          int preferredJavaVersion = [PLProfiles resolveKeyForCurrentProfile:@"javaVersion"].intValue;
-@@ -196,6 +177,10 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
++        // DX: Java 8 под iOS роняет компилятор, а игре без Forge подходит и Java 17
++        if (preferredJavaVersion <= 0 && minVersion <= 8 && DXRunsOnJava17(launchTarget[@"mainClass"])) minVersion = 17;
+         if (preferredJavaVersion > 0) {
+             if (minVersion > preferredJavaVersion) {
+                 NSLog(@"[JavaLauncher] Profile's preferred Java version (%d) does not meet the minimum version (%d), dropping request", preferredJavaVersion, minVersion);
+@@ -196,6 +179,10 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
          // Setup RENDERER
          NSString *renderer = [PLProfiles resolveKeyForCurrentProfile:@"renderer"];
          NSLog(@"[JavaLauncher] RENDERER is set to %@\n", renderer);
@@ -371,7 +376,7 @@ index 1d0e06f..77ddab2 100644
          setenv("RENDERER", renderer.UTF8String, 1);
          // Setup gameDir
          gameDir = [NSString stringWithFormat:@"%s/instances/%@/%@",
-@@ -244,6 +229,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -244,6 +231,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
      } else {
          allocmem = getPrefInt(@"java.allocated_memory");
      }
@@ -379,7 +384,7 @@ index 1d0e06f..77ddab2 100644
      NSLog(@"[JavaLauncher] Max RAM allocation is set to %d MB", allocmem);
      if (!validateVirtualMemorySpace(allocmem)) {
          UIKit_returnToSplitView();
-@@ -255,8 +241,13 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -255,8 +243,13 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
          return 1;
      }
  
@@ -393,7 +398,7 @@ index 1d0e06f..77ddab2 100644
      
      int margc = -1;
      const char *margv[1000];
-@@ -266,7 +257,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -266,7 +259,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
      if (!launchJar) {
          margv[++margc] = "-Djava.system.class.loader=net.kdt.pojavlaunch.PojavClassLoader";
      }
@@ -402,7 +407,7 @@ index 1d0e06f..77ddab2 100644
      margv[++margc] = [NSString stringWithFormat:@"-Xmx%dM", allocmem].UTF8String;
      margv[++margc] = [NSString stringWithFormat:@"-Djava.library.path=%@/Frameworks", NSBundle.mainBundle.bundlePath].UTF8String;
      margv[++margc] = [NSString stringWithFormat:@"-Duser.dir=%@", gameDir].UTF8String;
-@@ -288,6 +279,9 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -288,6 +281,9 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
          margv[++margc] = [NSString stringWithFormat:@"-Dorg.lwjgl.opengl.libname=%s", glLibName].UTF8String;
      }
  
@@ -412,7 +417,7 @@ index 1d0e06f..77ddab2 100644
      NSString *librariesPath = [NSString stringWithFormat:@"%@/libs", NSBundle.mainBundle.bundlePath];
      margv[++margc] = [NSString stringWithFormat:@"-javaagent:%@/patchjna_agent.jar=", librariesPath].UTF8String;
      if(getPrefBool(@"general.cosmetica")) {
-@@ -295,7 +289,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -295,7 +291,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
      }
  
      if (!launchJar) {
@@ -421,7 +426,7 @@ index 1d0e06f..77ddab2 100644
          if (dxAgent) {
              margv[++margc] = dxAgent.UTF8String;
          }
-@@ -305,6 +299,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -305,6 +301,7 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
      // Workaround random stack guard allocation crashes
      margv[++margc] = "-XX:+UnlockExperimentalVMOptions";
      margv[++margc] = "-XX:+DisablePrimordialThreadGuardPages";
@@ -429,7 +434,7 @@ index 1d0e06f..77ddab2 100644
  
      // On iOS 26, use mirror mapped JIT by default
      if (@available(iOS 26.0, *)) {
-@@ -414,6 +409,11 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
+@@ -414,6 +411,11 @@ int launchJVM(NSString *username, id launchTarget, int width, int height, int mi
          margv[++margc] = [launchTarget[@"id"] UTF8String];
      } else {
          margv[++margc] = [launchTarget UTF8String];

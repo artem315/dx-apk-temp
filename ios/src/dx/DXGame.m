@@ -514,7 +514,18 @@ NSArray<NSString *> *DXJvmFlags(NSString *profile, int java, NSString *userArgs)
     return @"";
 }
 
+// Старые версии без Forge: Forge до 1.16.5 и LaunchWrapper рассчитаны только на Java 8.
+BOOL DXRunsOnJava17(NSString *mainClass) {
+    return [@[@"net.minecraft.client.main.Main", @"net.fabricmc.loader.impl.launch.knot.KnotClient",
+              @"org.quiltmc.loader.impl.launch.knot.KnotClient"] containsObject:mainClass ?: @""];
+}
+
 - (int)javaVersion {
+    int j = [self officialJava];
+    return j <= 8 && DXRunsOnJava17(DXStr(DXVersionJson(self.versionId), @"mainClass")) ? 17 : j;
+}
+
+- (int)officialJava {
     int j = (int)DXNum(DXObj(DXVersionJson(self.versionId), @"javaVersion"), @"majorVersion")
         ?: (int)DXNum(DXObj(DXVersionJson(self.mcVersion), @"javaVersion"), @"majorVersion");
     if (j) return j;
@@ -1059,6 +1070,23 @@ void DXPrepareEmbeddium(NSString *gameDir, NSArray<NSString *> *mods, NSString *
     NSLog(@"[DX] Embeddium: Use Compact Vertex Format is off (it crashes the graphics driver)");
 }
 
+// Java 8 пишет отчёт о вылете только в файл игры: показываем его в следующем журнале, один раз.
+static void DXLogLastCrash(NSString *gameDir) {
+    NSString *last = nil;
+    NSDate *lastDate = nil;
+    for (NSString *f in [fm contentsOfDirectoryAtPath:gameDir error:nil]) {
+        if (![f hasPrefix:@"hs_err_pid"] || ![f hasSuffix:@".log"]) continue;
+        NSDate *d = [fm attributesOfItemAtPath:[gameDir stringByAppendingPathComponent:f] error:nil].fileModificationDate;
+        if (d && (!lastDate || [d compare:lastDate] == NSOrderedDescending)) { last = f; lastDate = d; }
+    }
+    NSString *seen = [gameDir stringByAppendingPathComponent:@"dx/last_crash.json"];
+    if (!last || [DXStr(DXReadJSON(seen), @"file") isEqualToString:last]) return;
+    NSString *text = [NSString stringWithContentsOfFile:[gameDir stringByAppendingPathComponent:last] encoding:NSISOLatin1StringEncoding error:nil];
+    NSArray *lines = [text componentsSeparatedByString:@"\n"];
+    NSLog(@"[DX] Previous JVM crash (%@):\n%@", last, [[lines subarrayWithRange:NSMakeRange(0, MIN(lines.count, 110))] componentsJoinedByString:@"\n"]);
+    DXWriteJSON(@{@"file": last}, seen);
+}
+
 void DXLaunchFlags(NSDictionary *version, NSString *gameDir, NSString *renderer, NSString *javaHome, int xmx, int *argc, const char **argv) {
     DXInstance *i = DXInstance.selected;
     NSString *full = DXReleaseVersion(javaHome);
@@ -1071,6 +1099,7 @@ void DXLaunchFlags(NSDictionary *version, NSString *gameDir, NSString *renderer,
     }
 
     if (java >= 17) argv[++*argc] = "-XX:+ErrorFileToStdout";       // отчёт о вылете сразу в latestlog.txt
+    DXLogLastCrash(gameDir);
 
     // Список модов в журнале: по нему видно, что изменилось между запусками.
     NSArray *mods = [[fm contentsOfDirectoryAtPath:[gameDir stringByAppendingPathComponent:@"mods"] error:nil]
