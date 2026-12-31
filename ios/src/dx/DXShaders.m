@@ -401,6 +401,10 @@ static NSString *DXCleanPackName(NSString *file) {
             NSString *report = versions.count ? [store install:versions[0] error:&e] : nil;
             [result addObject:report ?: e ? DXS(@"dx_mod_install_failed", e.localizedDescription) : DXS(@"dx_shaders_no_version", project, i.mcVersion)];
         }
+        // Второй мод мог стоять раньше и быть старее: подбираем пару.
+        NSError *e = nil;
+        NSString *fixed = [store fixProblems:nil error:&e];
+        if (!fixed || fixed.length) [result addObject:fixed ?: e.localizedDescription ?: @""];
         DXMainRun(^{
             weak.busy = NO;
             if (weak.alive) [weak rebuild];
@@ -485,6 +489,7 @@ static NSString *DXCopyPack(NSString *from, NSString *to, NSError **error) {
             if (!v && !e) e = DXError(DXS(@"dx_shaders_no_version", project, DX_SHADER_MC));
             ok = v && [store install:v error:&e];
         }
+        if (ok) [store fixProblems:nil error:nil];
         if (ok) {
             step(pack.lastPathComponent);
             NSString *target = [made.gameDir stringByAppendingFormat:@"/shaderpacks/%@", pack.lastPathComponent];

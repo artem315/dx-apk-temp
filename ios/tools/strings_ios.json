@@ -173,5 +173,16 @@
 "dx_vpn_auto_wait": ["LocalDevVPN откроется и сам вернёт вас сюда.", "LocalDevVPN will open and bring you back by itself."],
 "dx_vpn_check": ["Проверяю интернет…", "Checking the internet…"],
 "dx_vpn_off_game": ["Отключать VPN перед окном игры", "Turn the VPN off before the game window"],
-"dx_vpn_off_game_desc": ["VPN нужен только для включения JIT. Если с ним не открываются серверы Minecraft, лаунчер отключит его, чтобы работали скины и сетевая игра.", "The VPN is only needed to enable JIT. If Minecraft servers cannot be reached through it, the launcher turns it off so that skins and multiplayer work."]
+"dx_vpn_off_game_desc": ["VPN нужен только для включения JIT. Если с ним не открываются серверы Minecraft, лаунчер отключит его, чтобы работали скины и сетевая игра.", "The VPN is only needed to enable JIT. If Minecraft servers cannot be reached through it, the launcher turns it off so that skins and multiplayer work."],
+"dx_compat_title": ["Моды не подходят друг другу", "These mods do not work together"],
+"dx_compat_conflict": ["%1$s %2$s не работает с %3$s %4$s.", "%1$s %2$s does not work with %3$s %4$s."],
+"dx_compat_missing": ["Для %1$s нужен мод %2$s, а его нет.", "%1$s needs the mod %2$s, which is not installed."],
+"dx_compat_hint": ["С такими модами игра не запустится. Лаунчер может сам подобрать подходящие версии, старые файлы останутся в резервных копиях.", "The game will not start with these mods. The launcher can pick versions that work; the old files stay in backups."],
+"dx_compat_fix": ["Исправить", "Fix"],
+"dx_compat_skip": ["Запустить как есть", "Start anyway"],
+"dx_compat_search": ["Подбираю подходящие версии…", "Looking for versions that work…"],
+"dx_compat_done": ["Моды исправлены", "Mods fixed"],
+"dx_compat_play": ["Играть", "Play"],
+"dx_compat_later": ["При запуске лаунчер предложит это исправить.", "The launcher will offer to fix this at launch."],
+"dx_compat_no_version": ["Подходящих версий для Minecraft %1$s не нашлось.", "No versions that work were found for Minecraft %1$s."]
 }

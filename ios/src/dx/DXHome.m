@@ -10,6 +10,7 @@
 #import "../ios_uikit_bridge.h"
 #import "../UIKit+hook.h"
 #import "../utils.h"
+#import "DXContent.h"
 #import "DXPages.h"
 
 #define fm NSFileManager.defaultManager
@@ -356,6 +357,55 @@ void DXRunInstaller(DXInstance *i) {
 static void DXStart(void);
 
 // Игру скачивает лаунчер: с повторами после обрыва и с понятной ошибкой.
+static void DXFixMods(DXInstance *i) {
+    if (DXAskVPNOff(^{ DXFixMods(i); })) return;
+    UIAlertController *wait = [UIAlertController alertControllerWithTitle:DXS(@"dx_compat_title") message:DXS(@"dx_compat_search") preferredStyle:UIAlertControllerStyleAlert];
+    [DXTopVC() presentViewController:wait animated:YES completion:nil];
+    DXModStore *store = [[DXModStore alloc] initWithInstance:i];
+    DXBackgroundRun(^{
+        NSError *error = nil;
+        NSString *report = [store fixProblems:^(NSString *step) {
+            DXMainRun(^{ wait.message = [NSString stringWithFormat:@"%@\n%@", DXS(@"dx_compat_search"), step]; });
+        } error:&error];
+        DXMainRun(^{
+            [wait dismissViewControllerAnimated:YES completion:^{
+                if (report) DXConfirm(DXS(@"dx_compat_done"), report, DXS(@"dx_compat_play"), ^{ DXPlay(); });
+                else DXAlert(DXS(@"dx_error"), error.localizedDescription ?: DXS(@"dx_err_network"));
+            }];
+        });
+    });
+}
+
+// Fabric не запускает игру, если версии модов не подходят друг другу: говорим об этом до запуска. YES — показано окно.
+static BOOL DXCheckMods(DXInstance *i) {
+    static NSString *checked;       // набор модов без проблем или тот, который решили запустить как есть
+    if (![@[@"fabric", @"quilt"] containsObject:i.loader ?: @""]) return NO;
+    NSMutableString *key = [NSMutableString stringWithString:i.modsDir];
+    for (NSString *f in [[fm contentsOfDirectoryAtPath:i.modsDir error:nil] sortedArrayUsingSelector:@selector(compare:)])
+        [key appendFormat:@"\n%@ %llu", f, [fm attributesOfItemAtPath:[i.modsDir stringByAppendingPathComponent:f] error:nil].fileSize];
+    if ([key isEqualToString:checked]) return NO;
+    NSArray *problems = DXModProblems(i.modsDir);
+    if (!problems.count) {
+        checked = key;
+        return NO;
+    }
+    NSMutableArray *lines = [NSMutableArray new];
+    for (NSDictionary *p in problems) if (lines.count < 6) [lines addObject:DXModProblemText(p)];
+    NSLog(@"[DX] Mod problems: %@", [lines componentsJoinedByString:@" "]);
+    [lines addObject:[@"\n" stringByAppendingString:DXS(@"dx_compat_hint")]];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:DXS(@"dx_compat_title") message:[lines componentsJoinedByString:@"\n"] preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertAction *fix = [UIAlertAction actionWithTitle:DXS(@"dx_compat_fix") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { DXFixMods(i); }];
+    [alert addAction:fix];
+    [alert addAction:[UIAlertAction actionWithTitle:DXS(@"dx_compat_skip") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        checked = key;
+        DXPlay();
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:DXS(@"dx_cancel") style:UIAlertActionStyleCancel handler:nil]];
+    alert.preferredAction = fix;
+    [DXTopVC() presentViewController:alert animated:YES completion:nil];
+    return YES;
+}
+
 static void DXFetchGame(DXInstance *i) {
     // Как и в основе: скачивать игру можно только с аккаунтом Microsoft или в демо-режиме, иначе сообщение покажет она.
     NSDictionary *account = BaseAuthenticator.current.authData;
@@ -431,6 +481,7 @@ void DXPlay(void) {
         DXShowAccounts(nil, ^{ dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ DXPlay(); }); });
         return;
     }
+    if (DXCheckMods(i)) return;
     if (![[i dx:@"ready"] isEqual:i.versionId]) {
         if (!DXAskVPNOff(^{ DXPlay(); })) DXFetchGame(i);
         return;
@@ -520,6 +571,25 @@ static void DXSelfTest(NSString *step) {
         DXPrepareEmbeddium(game, @[@"embeddium-0.3.31+mc1.20.1.jar"], @"auto");
         BOOL embeddium = [first isEqual:@{@"quality": @{@"a": @1}, @"performance": @{@"b": @2, @"use_compact_vertex_format": @NO}}]
             && [DXReadJSON(file)[@"performance"][@"use_compact_vertex_format"] boolValue];
+        // Условия версий и настоящая пара из журнала: Iris 1.10.6 и Sodium 0.8.15 для 1.21.11.
+        NSArray *rules = @[@[@"1.10.6+mc1.21.11", @"<=1.10.7", @1], @[@"1.10.8+mc1.21.11", @"<=1.10.7", @0], @[@"0.8.15+mc1.21.11", @[@"0.8.x"], @1],
+            @[@"0.6.13", @"0.8.x", @0], @[@"0.8.15+mc1.21.11", @"=0.8.15+mc1.21.11", @1], @[@"1.21.11", @">=1.21.11- <1.21.12-", @1],
+            @[@"1.21.12", @"~1.21.11", @1], @[@"1.22", @"~1.21.11", @0], @[@"1.6.0-beta.1", @"<1.6.0-beta.2", @1], @[@"1.6.0", @"<1.6.0-beta.2", @0],
+            @[@"1.8.14-beta.1", @"<1.8.13", @0], @[@"2.0", @"^1.2", @0], @[@"0.5.13", @[@"0.5.10", @"0.5.11"], @0], @[@"abc", @">=1", @-1], @[@"abc", @"*", @1]];
+        NSMutableArray *wrong = [NSMutableArray new];
+        NSError *compatError = nil;
+        for (NSArray *r in rules) if (DXVersionFits(r[0], r[1]) != [r[2] intValue]) [wrong addObject:r];
+        NSString *root = [NSTemporaryDirectory() stringByAppendingPathComponent:@"dx-compat"], *mods = [root stringByAppendingPathComponent:@"mods"];
+        [fm removeItemAtPath:root error:nil];
+        [fm createDirectoryAtPath:mods withIntermediateDirectories:YES attributes:nil error:nil];
+        for (NSString *v in @[@"TSXvi2yD", @"YDluZZCl"]) {
+            NSDictionary *file = DXModrinthFile(DXFetchJSON([@"https://api.modrinth.com/v2/version/" stringByAppendingString:v], nil, &compatError));
+            DXModrinthDownload(file, [mods stringByAppendingPathComponent:DXStr(file, @"filename") ?: v], &compatError);
+        }
+        NSArray *before = DXModProblems(mods);
+        NSString *report = [[[DXModStore alloc] initWithMods:mods dx:[root stringByAppendingPathComponent:@"dx"] mc:@"1.21.11" loader:@"fabric"] fixProblems:nil error:&compatError];
+        NSLog(@"[DX TEST] compat wrong=%lu before=%lu after=%lu report=%@ files=%@ %@", (unsigned long)wrong.count, (unsigned long)before.count,
+            (unsigned long)DXModProblems(mods).count, report, [[fm contentsOfDirectoryAtPath:mods error:nil] componentsJoinedByString:@", "], compatError ?: (id)wrong);
         NSLog(@"[DX TEST] embeddium ok=%d internet=%d vpn=%d", embeddium, DXInternetWorks(), DXVPNActive());
         NSLog(@"[DX TEST] install ok=%d offline=%d asked=%d outputs=%lu %@", ok, offline, asked, (unsigned long)DXInstallerOutputs(copy).count, error);
     } else {

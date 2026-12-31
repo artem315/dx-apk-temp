@@ -24,6 +24,10 @@ int DXCurseDownload(NSDictionary *file, NSString *path, NSError **error);
 
 @interface DXModStore : NSObject
 - (instancetype)initWithInstance:(DXInstance *)instance;
+- (instancetype)initWithMods:(NSString *)mods dx:(NSString *)dx mc:(NSString *)mc loader:(NSString *)loader;
+// Меняет версии модов, которые не подходят друг другу; старые файлы остаются в резервных копиях.
+// Возвращает список изменений (пустой, если менять нечего) или nil, если подходящих версий нет.
+- (NSString *)fixProblems:(void (^)(NSString *step))step error:(NSError **)error;
 - (NSArray<DXMod *> *)list:(NSError **)networkError;
 - (NSInteger)checkUpdates:(NSArray<DXMod *> *)mods error:(NSError **)error;
 - (BOOL)setEnabled:(BOOL)enabled mod:(DXMod *)mod error:(NSError **)error;
@@ -34,6 +38,11 @@ int DXCurseDownload(NSDictionary *file, NSString *path, NSError **error);
 - (NSArray<NSString *> *)backups;
 - (BOOL)restore:(NSString *)backup error:(NSError **)error;
 @end
+
+// ---- Совместимость модов Fabric по их fabric.mod.json (depends и breaks)
+NSArray<NSDictionary *> *DXModProblems(NSString *modsDir);
+NSString *DXModProblemText(NSDictionary *problem);
+int DXVersionFits(NSString *version, id rule);          // 1 — подходит, 0 — нет, -1 — непонятный формат
 
 // Нативный код в jar модов: @{mod, library, platforms, optional}
 NSArray<NSDictionary *> *DXNativeScan(NSString *modsDir);

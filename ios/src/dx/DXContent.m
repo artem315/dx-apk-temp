@@ -100,6 +100,153 @@ int DXCurseDownload(NSDictionary *file, NSString *path, NSError **error) {
     return DXDownload(url, path, @"sha1", sha1, DXNum(file, @"fileLength"), nil, nil, error) ? 1 : 0;
 }
 
+#pragma mark - Совместимость модов Fabric
+
+// Версия как в Fabric: числа через точку, после «-» предварительная, после «+» сборка (не сравнивается).
+static NSArray *DXSemver(NSString *s, NSString **pre, BOOL *wild) {
+    s = [s componentsSeparatedByString:@"+"].firstObject;
+    NSRange dash = [s rangeOfString:@"-"];
+    *pre = dash.length ? [s substringFromIndex:NSMaxRange(dash)] : nil;
+    if (dash.length) s = [s substringToIndex:dash.location];
+    NSMutableArray *out = [NSMutableArray new];
+    NSCharacterSet *other = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
+    for (NSString *part in [s componentsSeparatedByString:@"."]) {
+        if (wild && [@[@"x", @"X", @"*"] containsObject:part]) {
+            *wild = YES;
+            break;
+        }
+        if (!part.length || [part rangeOfCharacterFromSet:other].length) return nil;
+        [out addObject:@(part.longLongValue)];
+    }
+    return out;
+}
+
+static NSComparisonResult DXSemverCompare(NSArray *a, NSString *preA, NSArray *b, NSString *preB) {
+    for (NSUInteger n = 0; n < MAX(a.count, b.count); n++) {
+        NSComparisonResult r = [n < a.count ? a[n] : @0 compare:n < b.count ? b[n] : @0];
+        if (r != NSOrderedSame) return r;
+    }
+    if (!preA || !preB) return preA ? NSOrderedAscending : preB ? NSOrderedDescending : NSOrderedSame;
+    return [preA compare:preB options:NSNumericSearch];
+}
+
+static int DXTermFits(NSString *version, NSString *term) {
+    if ([term isEqualToString:@"*"]) return 1;
+    NSString *op = @"=";
+    for (NSString *o in @[@">=", @"<=", @">", @"<", @"=", @"~", @"^"]) {
+        if (![term hasPrefix:o]) continue;
+        op = o;
+        term = [term substringFromIndex:o.length];
+        break;
+    }
+    NSString *preV, *preT;
+    BOOL wild = NO;
+    NSArray *v = DXSemver(version, &preV, NULL), *t = DXSemver(term, &preT, &wild);
+    if (!v || !t) return [version isEqualToString:term] ? 1 : -1;
+    // «0.8.x», «~1.2.3» и «^1.2»: сколько первых чисел обязаны совпасть.
+    NSUInteger same = wild ? t.count : [op isEqualToString:@"~"] ? MIN(t.count, 2) : [op isEqualToString:@"^"] ? 1 : 0;
+    if (wild || same) {
+        for (NSUInteger n = 0; n < same; n++) if (![n < v.count ? v[n] : @0 isEqual:t[n]]) return 0;
+        if (wild) return 1;
+        op = @">=";
+    }
+    NSComparisonResult r = DXSemverCompare(v, preV, t, preT);
+    if ([op isEqualToString:@">="]) return r != NSOrderedAscending;
+    if ([op isEqualToString:@"<="]) return r != NSOrderedDescending;
+    if ([op isEqualToString:@">"]) return r == NSOrderedDescending;
+    if ([op isEqualToString:@"<"]) return r == NSOrderedAscending;
+    return r == NSOrderedSame;
+}
+
+int DXVersionFits(NSString *version, id rule) {
+    if ([rule isKindOfClass:NSArray.class]) {
+        int best = 0;
+        for (id r in rule) {
+            int fits = DXVersionFits(version, r);
+            if (fits == 1) return 1;
+            if (fits) best = fits;
+        }
+        return best;
+    }
+    if (![rule isKindOfClass:NSString.class]) return -1;
+    int all = 1;
+    for (NSString *term in [rule componentsSeparatedByString:@" "]) {
+        if (!term.length) continue;
+        int fits = DXTermFits(version, term);
+        if (!fits) return 0;
+        if (fits < 0) all = -1;
+    }
+    return all;
+}
+
+static NSString *DXShortVersion(NSString *v) { return [v componentsSeparatedByString:@"+"].firstObject; }
+
+static NSDictionary *DXFabricMod(NSString *path) {
+    NSData *raw = [[[UZKArchive alloc] initWithPath:path error:nil] extractDataFromFile:@"fabric.mod.json" error:nil];
+    if (!raw) return nil;
+    // Часть модов оставляет в строках настоящие переносы: для JSON это ошибка, а Fabric их принимает.
+    NSMutableData *data = raw.mutableCopy;
+    unsigned char *bytes = data.mutableBytes;
+    for (NSUInteger n = 0; n < data.length; n++) if (bytes[n] < 32) bytes[n] = ' ';
+    id o = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    NSString *modId = DXStr(o, @"id"), *version = DXStr(o, @"version");
+    if (!modId || !version) return nil;
+    NSMutableArray *ids = [NSMutableArray arrayWithObject:modId];
+    for (id p in DXArr(o, @"provides")) if ([p isKindOfClass:NSString.class]) [ids addObject:p];
+    return @{@"path": path, @"id": modId, @"ids": ids, @"version": version, @"name": DXStr(o, @"name") ?: modId,
+        @"depends": DXObj(o, @"depends") ?: @{}, @"breaks": DXObj(o, @"breaks") ?: @{}};
+}
+
+static NSArray<NSDictionary *> *DXFabricMods(NSString *dir) {
+    NSMutableArray *mods = [NSMutableArray new];
+    for (NSString *f in [[fm contentsOfDirectoryAtPath:dir error:nil] sortedArrayUsingSelector:@selector(compare:)]) {
+        if (![f.lowercaseString hasSuffix:@".jar"]) continue;
+        @autoreleasepool {
+            NSDictionary *m = DXFabricMod([dir stringByAppendingPathComponent:f]);
+            if (m) [mods addObject:m];
+        }
+    }
+    return mods;
+}
+
+// Моды, без которых другие не запустятся: их лаунчер может поставить сам.
+static NSDictionary *DXMissingMods(void) {
+    return @{@"fabric-api": @"fabric-api", @"fabric": @"fabric-api", @"sodium": @"sodium", @"fabric-language-kotlin": @"fabric-language-kotlin"};
+}
+
+static NSArray<NSDictionary *> *DXProblemsIn(NSArray<NSDictionary *> *mods) {
+    NSMutableDictionary<NSString *, NSMutableArray *> *byId = [NSMutableDictionary new];
+    for (NSDictionary *m in mods) for (NSString *n in m[@"ids"]) {
+        if (!byId[n]) byId[n] = [NSMutableArray new];
+        [byId[n] addObject:m];
+    }
+    NSMutableArray *problems = [NSMutableArray new];
+    for (NSDictionary *m in mods) {
+        if (byId[m[@"id"]].count > 1) continue;         // из двух версий мода Fabric сам выбирает подходящую
+        for (NSString *kind in @[@"depends", @"breaks"]) {
+            BOOL breaks = [kind isEqualToString:@"breaks"];
+            [m[kind] enumerateKeysAndObjectsUsingBlock:^(NSString *other, id rule, BOOL *stop) {
+                NSArray *found = byId[other];
+                if (!found.count) {
+                    if (!breaks && DXMissingMods()[other]) [problems addObject:@{@"owner": m, @"id": other}];
+                    return;
+                }
+                for (NSDictionary *t in found) if (t == m || DXVersionFits(t[@"version"], rule) != (breaks ? 1 : 0)) return;
+                [problems addObject:@{@"owner": m, @"target": found[0], @"id": other}];
+            }];
+        }
+    }
+    return problems;
+}
+
+NSArray<NSDictionary *> *DXModProblems(NSString *modsDir) { return DXProblemsIn(DXFabricMods(modsDir)); }
+
+NSString *DXModProblemText(NSDictionary *p) {
+    NSDictionary *owner = p[@"owner"], *target = p[@"target"];
+    if (!target) return DXS(@"dx_compat_missing", owner[@"name"], p[@"id"]);
+    return DXS(@"dx_compat_conflict", owner[@"name"], DXShortVersion(owner[@"version"]), target[@"name"], DXShortVersion(target[@"version"]));
+}
+
 #pragma mark - Моды сборки
 
 @implementation DXMod
@@ -111,12 +258,14 @@ int DXCurseDownload(NSDictionary *file, NSString *path, NSError **error) {
 
 @implementation DXModStore
 
-- (instancetype)initWithInstance:(DXInstance *)i {
+- (instancetype)initWithInstance:(DXInstance *)i { return [self initWithMods:i.modsDir dx:i.dxDir mc:i.mcVersion loader:i.loader]; }
+
+- (instancetype)initWithMods:(NSString *)mods dx:(NSString *)dx mc:(NSString *)mc loader:(NSString *)loader {
     self = [super init];
-    self.mods = i.modsDir;
-    self.dx = i.dxDir;
-    self.mc = i.mcVersion;
-    self.loader = i.loader;
+    self.mods = mods;
+    self.dx = dx;
+    self.mc = mc;
+    self.loader = loader;
     return self;
 }
 
@@ -212,8 +361,71 @@ int DXCurseDownload(NSDictionary *file, NSString *path, NSError **error) {
     for (DXMod *m in [self list:nil]) if (m.project && m.enabled) [installed addObject:m.project];
     NSMutableArray *report = [NSMutableArray new], *warnings = [NSMutableArray new];
     if (![self install:version installed:installed report:report warnings:warnings depth:0 error:error]) return nil;
+    NSArray *problems = [@[@"fabric", @"quilt"] containsObject:self.loader ?: @""] ? DXModProblems(self.mods) : nil;
+    for (NSDictionary *p in problems) [warnings addObject:DXModProblemText(p)];
+    if (problems.count) [warnings addObject:DXS(@"dx_compat_later")];
     for (NSString *w in warnings) [report addObject:[@"⚠ " stringByAppendingString:w]];
     return [report componentsJoinedByString:@"\n"];
+}
+
+- (NSString *)fixProblems:(void (^)(NSString *))step error:(NSError **)error {
+    NSMutableArray *report = [NSMutableArray new];
+    NSString *tmp = [NSTemporaryDirectory() stringByAppendingPathComponent:@"dx-compat.jar"];
+    for (int round = 0; round < 10; round++) {
+        NSArray<NSDictionary *> *mods = DXFabricMods(self.mods), *problems = DXProblemsIn(mods);
+        if (!problems.count) return [report componentsJoinedByString:@"\n"];
+        NSDictionary *p = problems[0];
+        BOOL fixed = NO;
+        // Сначала пробуем сменить мод, на который жалуются, потом тот, который жалуется.
+        for (NSDictionary *mod in p[@"target"] ? @[p[@"target"], p[@"owner"]] : @[NSNull.null]) {
+            NSDictionary *old = [mod isKindOfClass:NSDictionary.class] ? mod : nil;
+            NSString *project = DXMissingMods()[p[@"id"]], *current = nil;
+            if (old) {
+                NSString *sha1 = DXHashFile(old[@"path"], @"sha1");
+                NSDictionary *known = DXObj(DXPostJSON(DX_MODRINTH @"version_files", nil, @{@"hashes": @[sha1 ?: @""], @"algorithm": @"sha1"}, nil), sha1 ?: @"");
+                current = DXStr(known, @"id");
+                project = DXStr(known, @"project_id") ?: ([@[@"iris", @"sodium"] containsObject:old[@"id"]] ? old[@"id"] : nil);
+            }
+            if (!project) continue;
+            NSArray *all = DXModrinthVersions(project, self.mc, self.loader, error);
+            NSPredicate *release = [NSPredicate predicateWithBlock:^BOOL(NSDictionary *v, NSDictionary *b) { return [DXStr(v, @"version_type") isEqualToString:@"release"]; }];
+            NSArray *candidates = [[all filteredArrayUsingPredicate:release] arrayByAddingObjectsFromArray:
+                [all filteredArrayUsingPredicate:[NSCompoundPredicate notPredicateWithSubpredicate:release]] ?: @[]];
+            int tries = 0;
+            for (NSDictionary *v in candidates) {
+                if ([DXStr(v, @"id") isEqualToString:current ?: @""]) continue;
+                if (++tries > 8) break;
+                NSDictionary *file = DXModrinthFile(v);
+                NSString *target = [self target:DXStr(file, @"filename") error:nil];
+                if (step) step([NSString stringWithFormat:@"%@ %@", old[@"name"] ?: project, DXStr(v, @"version_number") ?: @""]);
+                [fm removeItemAtPath:tmp error:nil];
+                if (!target || !DXModrinthDownload(file, tmp, error)) continue;
+                NSDictionary *made = DXFabricMod(tmp);
+                if (!made) continue;
+                NSMutableArray *next = mods.mutableCopy;
+                if (old) [next removeObject:old];
+                [next addObject:made];
+                if (DXProblemsIn(next).count >= problems.count) continue;
+                if (old && ![self backup:old[@"path"] move:YES error:error]) return nil;
+                [fm removeItemAtPath:target error:nil];
+                if (![fm moveItemAtPath:tmp toPath:target error:error]) return nil;
+                NSString *line = old ? [NSString stringWithFormat:@"%@: %@ → %@", old[@"name"], DXShortVersion(old[@"version"]), DXShortVersion(made[@"version"])]
+                    : [NSString stringWithFormat:@"+ %@ %@", made[@"name"], DXShortVersion(made[@"version"])];
+                NSLog(@"[DX] Mod versions fixed: %@", line);
+                [report addObject:line];
+                fixed = YES;
+                break;
+            }
+            if (fixed) break;
+        }
+        [fm removeItemAtPath:tmp error:nil];
+        if (!fixed) {
+            if (error && !*error) *error = DXError([NSString stringWithFormat:@"%@ %@", DXModProblemText(p), DXS(@"dx_compat_no_version", self.mc ?: @"")]);
+            return nil;
+        }
+    }
+    DXFail(error, DXS(@"dx_compat_no_version", self.mc ?: @""));
+    return nil;
 }
 
 - (BOOL)install:(NSDictionary *)version installed:(NSMutableSet *)installed report:(NSMutableArray *)report
