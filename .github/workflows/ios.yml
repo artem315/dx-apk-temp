@@ -31,6 +31,14 @@ jobs:
             17
             8
 
+      # Движку нужен SDK iOS 26 (UIBarButtonItem.sharesBackground), а на macos-15 по умолчанию Xcode 16.
+      - name: Xcode 26
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          test -n "$X"
+          sudo xcode-select -s "$X/Contents/Developer"
+          xcodebuild -version
+
       - name: Проверка синтаксиса
         run: |
           touch /tmp/agent.jar
